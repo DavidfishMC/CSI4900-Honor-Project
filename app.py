@@ -1153,7 +1153,7 @@ with st.sidebar:
         "1. **Enter Email Subject Line:** Type or paste the email's subject line (required).\n"
         "2. **Enter Email Content:** Paste the full email body and keep any links intact (required; short texts under 5 words may limit analysis).\n"
         "3. **Sender Email Domain (optional):** Enter the sender's email address (e.g., `paypa1-secure.com`) to check reputation and lookalike brands.\n"
-        "4. **File Attachment options (optional):** Check *Email contains a File Attachment* to choose a file type (`pdf`, `docx`, `zip`, `exe`) and list attachment filenames (one per line).\n"
+        "4. **File Attachment options (optional):** Select *Email contains a File Attachment* to choose a file type (`pdf`, `docx`, `zip`, `exe`) and list attachment filenames (one per line).\n"
         "5. **Email & context details:** Select the *Day of Week Sent*, *Hour Sent*, *Device Received On*, and *Email Client Received On*.\n"
         "6. **Analyze Email:** Click **Analyze Email** to run the phishing check and view results."
     )
@@ -1317,11 +1317,15 @@ st.markdown(
             color: #0a362a !important;
         }}
 
-        /* Primary button ("Analyze Email") in #115240 */
+        /* Primary button ("Analyze Email") in #115240 with crisp white text */
         [data-testid="stBaseButton-primary"],
         button[kind="primary"] {{
             background-color: #115240 !important;
             border-color: #115240 !important;
+            color: #ffffff !important;
+        }}
+        [data-testid="stBaseButton-primary"] *,
+        button[kind="primary"] * {{
             color: #ffffff !important;
         }}
         [data-testid="stBaseButton-primary"]:hover,
@@ -1329,6 +1333,36 @@ st.markdown(
             background-color: #0d3f31 !important;
             border-color: #0d3f31 !important;
             color: #ffffff !important;
+        }}
+        [data-testid="stBaseButton-primary"]:hover *,
+        button[kind="primary"]:hover * {{
+            color: #ffffff !important;
+        }}
+
+        /* Toggle slider ("Email contains a File Attachment") in #115240 when active */
+        [data-testid="stCheckbox"] input[type="checkbox"]:checked + div,
+        [data-testid="stCheckbox"] input[type="checkbox"]:checked ~ div,
+        [data-testid="stCheckbox"] [role="switch"][aria-checked="true"] > div:first-child,
+        [data-testid="stCheckbox"] [role="checkbox"][aria-checked="true"] > div:first-child {{
+            background-color: #115240 !important;
+            border-color: #115240 !important;
+        }}
+        [data-testid="stCheckbox"] input[type="checkbox"]:checked + div > div,
+        [data-testid="stCheckbox"] input[type="checkbox"]:checked ~ div > div,
+        [data-testid="stCheckbox"] [role="switch"][aria-checked="true"] > div:first-child > div,
+        [data-testid="stCheckbox"] [role="checkbox"][aria-checked="true"] > div:first-child > div {{
+            background-color: #ffffff !important;
+        }}
+        [data-testid="stCheckbox"] [aria-checked="true"] [style*="rgb(255, 75, 75)"],
+        [data-testid="stCheckbox"] [aria-checked="true"] [style*="#ff4b4b"],
+        [data-testid="stCheckbox"] [aria-checked="true"] [style*="#FF4B4B"],
+        [data-testid="stCheckbox"] [aria-checked="true"] [style*="rgb(246, 51, 102)"],
+        [data-testid="stCheckbox"] [aria-checked="true"] [style*="#f63366"] {{
+            background-color: #115240 !important;
+            border-color: #115240 !important;
+        }}
+        [data-testid="stCheckbox"] input[type="checkbox"] {{
+            accent-color: #115240 !important;
         }}
 
         /* Keep inputs, textareas, and selectboxes legible */
