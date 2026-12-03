@@ -292,7 +292,6 @@ def build_findings(
 
 
 def show_attack_section(findings):
-    st.markdown("#### MITRE ATT&CK kill chain")
 
     try:
         data = load_attack_data()
