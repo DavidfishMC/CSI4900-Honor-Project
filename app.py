@@ -1178,7 +1178,7 @@ with st.sidebar:
 import mimetypes
 
 LOGO_PATH = os.path.join(APP_DIR, "phishing_logo.png")
-BG_IMAGE_PATH = os.path.join(APP_DIR, "fish_background.png")
+BG_IMAGE_PATH = os.path.join(APP_DIR, "background.png")
 
 st.set_page_config(
     page_title="Aruka: Phishing Email Detector",
