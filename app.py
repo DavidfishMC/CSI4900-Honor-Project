@@ -8,6 +8,7 @@ import requests
 import torch
 import os
 import glob
+import hashlib
 from transformers import DistilBertModel, DistilBertTokenizer
 from difflib import SequenceMatcher
 from transformers import AutoModel, AutoTokenizer
@@ -115,7 +116,10 @@ def check_virustotal_links(urls):
     """Returns (confirmed_malicious, had_error).
     Only flags when at least MIN_MALICIOUS_ENGINES engines say 'malicious'.
     404 (URL never seen) is not an error and not a detection."""
-    headers = {"x-apikey": st.secrets["VIRUSTOTAL_API_KEY"]}
+    try:
+        headers = {"x-apikey": st.secrets["VIRUSTOTAL_API_KEY"]}
+    except Exception:
+        return False, True            # no key found -> show the warning instead of crashing
     had_error = False
 
     for url in urls:
@@ -168,6 +172,33 @@ def check_virustotal_domain(domain: str):
     except Exception:
         return 0, True
     return stats.get("malicious", 0), False
+
+MAX_HASH_LOOKUPS = 3   # free VirusTotal keys allow about 4 requests a minute
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _vt_file_lookup(sha256: str):
+    """Looks a file up by its hash only. The file itself is never uploaded."""
+    resp = requests.get(
+        f"https://www.virustotal.com/api/v3/files/{sha256}",
+        headers={"x-apikey": st.secrets["VIRUSTOTAL_API_KEY"]},
+        timeout=5,
+    )
+    if resp.status_code == 200:
+        attrs = resp.json().get("data", {}).get("attributes", {})
+        return attrs.get("last_analysis_stats", {})
+    if resp.status_code == 404:
+        return None                                # VirusTotal has never seen this file
+    raise RuntimeError(f"VirusTotal returned {resp.status_code}")
+
+def check_virustotal_hash(sha256: str):
+    """Returns (engines that flagged it, known to VirusTotal, had_error)."""
+    try:
+        stats = _vt_file_lookup(sha256)
+    except Exception:
+        return 0, False, True
+    if stats is None:
+        return 0, False, False
+    return stats.get("malicious", 0), True, False
 
 def defang_domain(domain: str) -> str:
     return domain.replace(".", "[.]")
@@ -379,7 +410,7 @@ SUSPICIOUS_KEYWORDS = [
 ]
 
 
-def analyze_attachment_filename(filename):
+def analyze_attachment_filename(filename, file_info=None):
     filename = filename.strip()
     lower_name = filename.lower()
     base_name = os.path.basename(lower_name)
@@ -450,6 +481,24 @@ def analyze_attachment_filename(filename):
         result["score"] += 1
         result["indicators"].append("Unusually long filename.")
 
+    # 6. What the file actually is (only for files read from an uploaded .eml)
+    if file_info:
+        result["sha256"] = file_info["sha256"]
+        result["detected"] = file_info["detected"]
+        for key in ("vt_hits", "vt_known", "vt_error", "vt_skipped"):
+            result[key] = file_info.get(key)
+        if file_info["disguised"]:
+            result["score"] += 5
+            result["indicators"].append(
+                f"The file's contents look like {file_info['detected']}, "
+                "which does not match its filename extension."
+            )
+        if (file_info.get("vt_hits") or 0) >= MIN_MALICIOUS_ENGINES:
+            result["score"] += 6
+            result["indicators"].append(
+                f"VirusTotal flags this file as malicious ({file_info['vt_hits']} engines)."
+            )
+
     # Risk level is a heuristic, not a malware probability.
     if result["score"] >= 5:
         result["risk"] = "High"
@@ -495,6 +544,24 @@ def show_attachment_results(results):
                 st.write(f"- {indicator}")
         else:
             st.write("No suspicious filename patterns detected.")
+
+        if result.get("sha256"):
+            st.markdown("**File check** (read from the .eml; the file is never opened or uploaded):")
+            st.write(f"- The file's contents look like {result['detected']}.")
+            hits = result.get("vt_hits") or 0
+            if result.get("vt_error"):
+                st.write("- VirusTotal couldn't check this file's hash.")
+            elif result.get("vt_skipped"):
+                st.write(f"- VirusTotal lookup skipped (limit of {MAX_HASH_LOOKUPS} files per email).")
+            elif not result.get("vt_known"):
+                st.write("- VirusTotal has never seen this file. That does not mean it is safe.")
+            elif hits >= MIN_MALICIOUS_ENGINES:
+                st.write(f"- VirusTotal: flagged as malicious by {hits} engines.")
+            elif hits:
+                st.write(f"- VirusTotal: {hits} detection, below the {MIN_MALICIOUS_ENGINES}-engine threshold.")
+            else:
+                st.write("- VirusTotal knows this file and has no detections.")
+            st.code(result["sha256"], language=None)
 
         st.markdown(f"**Recommendation:** {result['recommendation']}")
         st.divider()
@@ -832,14 +899,16 @@ def _auth_value(ar: str, mech: str, allowed: set) -> str:
 
 
 def analyze_email_headers(msg, sender_domain: str):
-    """Advisory header checks -> [(level, text)], level in pass/fail/warn/info.
-    Strings are fixed text, allowlisted tokens, or defanged [\\w.-] domains."""
-    out = []
+    """Advisory header checks. Returns {"auth": [(level, text)], "notes": [(level, text)], "ok": [names]}.
+    level is pass / fail / warn / info. Only problems become notes; everything that looks
+    consistent is collapsed into the short "ok" list. Strings are fixed text, allowlisted
+    tokens, or defanged [\\w.-] domains."""
+    auth, notes, ok = [], [], []
     ar = str(msg.get("authentication-results") or "")   # topmost one
 
     if not ar:
-        out.append(("info", "No Authentication-Results header found, so SPF, DKIM and DMARC "
-                            "results can't be shown for this email."))
+        notes.append(("info", "No Authentication-Results header found, so SPF, DKIM and DMARC "
+                              "can't be shown for this email."))
     else:
         spf = _auth_value(ar, "spf", _SPF_OK)
         dkim = _auth_value(ar, "dkim", _DKIM_OK)
@@ -847,45 +916,114 @@ def analyze_email_headers(msg, sender_domain: str):
 
         for name, val in (("SPF", spf), ("DKIM", dkim), ("DMARC", dmarc)):
             if val == "pass":
-                out.append(("pass", f"{name}: pass"))
+                auth.append(("pass", f"{name}: pass"))
             elif val in ("fail", "softfail", "permerror"):
-                out.append(("fail", f"{name}: {val}"))
+                auth.append(("fail", f"{name}: {val}"))
             else:
-                out.append(("info", f"{name}: {val}"))
+                auth.append(("info", f"{name}: {val}"))
 
         m = re.search(r"\bp=([a-z]+)", ar, re.I)
-        if m and m.group(1).lower() in _POLICY_OK:
-            out.append(("info", f"DMARC policy is p={m.group(1).lower()}. That is the sender domain "
-                                "owner's instruction for mail that fails, not this email's result."))
+        if dmarc != "pass" and m and m.group(1).lower() in _POLICY_OK:
+            notes.append(("info", f"The sender domain's DMARC policy is p={m.group(1).lower()}. That is the "
+                                  "domain owner's instruction for mail that fails, not this email's result."))
 
         if sender_domain:
+            mismatch = checked = False
             m = re.search(r"smtp\.mailfrom=(?:[^@\s;]*@)?([\w.-]+)", ar, re.I)
-            if spf == "pass" and m and not _aligned(m.group(1), sender_domain):
-                out.append(("warn", f"SPF passed for a different domain ({defang_domain(m.group(1).lower())}) "
-                                    "than the From domain."))
+            if spf == "pass" and m:
+                checked = True
+                if not _aligned(m.group(1), sender_domain):
+                    mismatch = True
+                    notes.append(("warn", f"SPF passed for a different domain "
+                                          f"({defang_domain(m.group(1).lower())}) than the From domain."))
             m = re.search(r"header\.d=([\w.-]+)", ar, re.I)
-            if dkim == "pass" and m and not _aligned(m.group(1), sender_domain):
-                out.append(("warn", f"DKIM passed for a different domain ({defang_domain(m.group(1).lower())}) "
-                                    "than the From domain."))
+            if dkim == "pass" and m:
+                checked = True
+                if not _aligned(m.group(1), sender_domain):
+                    mismatch = True
+                    notes.append(("warn", f"DKIM passed for a different domain "
+                                          f"({defang_domain(m.group(1).lower())}) than the From domain."))
+            if checked and not mismatch:
+                ok.append("SPF/DKIM domains")
 
+    # Reply-To
     _, reply_addr = parseaddr(str(msg.get("reply-to") or ""))
-    if "@" in reply_addr and sender_domain:
-        rd = reply_addr.rsplit("@", 1)[-1].lower()
-        if re.fullmatch(r"[\w.-]+", rd) and not _aligned(rd, sender_domain):
-            out.append(("warn", f"Replies go to a different domain ({defang_domain(rd)}) than the sender."))
+    if sender_domain:
+        if "@" not in reply_addr:
+            ok.append("Reply-To")
+        else:
+            rd = reply_addr.rsplit("@", 1)[-1].lower()
+            if re.fullmatch(r"[\w.-]+", rd):
+                if _aligned(rd, sender_domain):
+                    ok.append("Reply-To")
+                else:
+                    notes.append(("warn", f"Replies go to a different domain ({defang_domain(rd)}) "
+                                          "than the sender."))
 
+    # Return-Path (a different one is normal for newsletters, so it is only a gray note)
+    _, rp_addr = parseaddr(str(msg.get("return-path") or ""))
+    if sender_domain and "@" in rp_addr:
+        rpd = rp_addr.rsplit("@", 1)[-1].lower()
+        if re.fullmatch(r"[\w.-]+", rpd):
+            if _aligned(rpd, sender_domain):
+                ok.append("Return-Path")
+            else:
+                notes.append(("info", f"Return-Path uses a different domain ({defang_domain(rpd)}). "
+                                      "That is common for newsletters and mailing services."))
+
+    # Display name
     disp, _ = parseaddr(str(msg.get("from") or ""))
     disp_l = disp.lower()
+    display_issue = False
     m = re.search(r"[\w.+-]+@([\w-]+(?:\.[\w-]+)+)", disp_l)
     if m and sender_domain and not _aligned(m.group(1), sender_domain):
-        out.append(("warn", f"The display name contains an email address on a different domain "
-                            f"({defang_domain(m.group(1))})."))
+        notes.append(("warn", f"The display name contains an email address on a different domain "
+                              f"({defang_domain(m.group(1))})."))
+        display_issue = True
     for brand in BRANDS:
         if brand in disp_l and sender_domain and brand not in sender_domain:
-            out.append(("warn", f"The display name mentions '{brand}', but the sender domain doesn't."))
+            notes.append(("warn", f"The display name mentions '{brand}', but the sender domain doesn't."))
+            display_issue = True
             break
+    if sender_domain and not display_issue:
+        ok.append("display name")
 
-    return out
+    return {"auth": auth, "notes": notes, "ok": ok}
+
+
+# First bytes of common file types: (signature, plain-English label, allowed extensions or None).
+# For executables, a filename extension outside the allowed set means the file is disguised.
+_PE_EXTS = {".exe", ".dll", ".scr", ".com", ".cpl", ".sys", ".ocx", ".pif"}
+_ELF_EXTS = {"", ".elf", ".bin", ".so", ".out"}
+FILE_SIGNATURES = [
+    (b"MZ", "a Windows executable (EXE/DLL)", _PE_EXTS),
+    (b"\x7fELF", "a Linux executable", _ELF_EXTS),
+    (b"%PDF", "a PDF document", None),
+    (b"PK\x03\x04", "a ZIP-based file (ZIP, DOCX, XLSX, JAR or APK)", None),
+    (b"Rar!", "a RAR archive", None),
+    (b"7z\xbc\xaf\x27\x1c", "a 7-Zip archive", None),
+    (b"\xd0\xcf\x11\xe0", "an old Office document (DOC, XLS, PPT) or an MSI installer", None),
+    (b"\xff\xd8\xff", "a JPEG image", None),
+    (b"\x89PNG", "a PNG image", None),
+    (b"GIF8", "a GIF image", None),
+]
+
+
+def inspect_attachment_bytes(name: str, data: bytes):
+    """Hash an attachment and read its first bytes. The file is never written, run or uploaded."""
+    detected, disguised = "an unrecognised file type", False
+    ext = os.path.splitext(name.lower())[1]
+    for sig, label, allowed in FILE_SIGNATURES:
+        if data.startswith(sig):
+            detected = label
+            disguised = allowed is not None and ext not in allowed
+            break
+    return {
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "size": len(data),
+        "detected": detected,
+        "disguised": disguised,
+    }
 
 
 def parse_eml(data: bytes):
@@ -899,14 +1037,18 @@ def parse_eml(data: bytes):
     if not re.fullmatch(r"[\w.-]+", sender_domain or "x"):
         sender_domain = ""
 
-    plain_parts, html_parts, attachments = [], [], []
+    plain_parts, html_parts, attachments, files = [], [], [], {}
     for part in msg.walk():
         if part.is_multipart():
             continue
         disposition = part.get_content_disposition()
         filename = part.get_filename()
         if disposition == "attachment" or (filename and disposition != "inline"):
-            attachments.append((filename or "(unnamed)").strip())
+            att_name = (filename or "(unnamed)").strip()
+            attachments.append(att_name)
+            payload = part.get_payload(decode=True)
+            if payload:
+                files[att_name] = inspect_attachment_bytes(att_name, payload)
             continue
         if disposition == "inline" and filename:      # inline image etc.
             continue
@@ -945,26 +1087,37 @@ def parse_eml(data: bytes):
         "body": body,
         "sender_domain": sender_domain,
         "attachments": attachments,
+        "files": files,
         "day": day,
         "hour": hour,
         "header_results": analyze_email_headers(msg, sender_domain),
     }
 
 
-def show_header_results(results):
-    for level, text in results:
-        if level == "pass":
-            st.success(text)
-        elif level == "fail":
-            st.error(text)
-        elif level == "warn":
-            st.warning(text)
-        else:
-            st.info(text)
+def _show_row(level, text):
+    if level == "pass":
+        st.success(text)
+    elif level == "fail":
+        st.error(text)
+    elif level == "warn":
+        st.warning(text)
+    else:
+        st.info(text)
+
+
+def show_header_results(result):
+    if result["auth"]:
+        cols = st.columns(len(result["auth"]))
+        for col, (level, text) in zip(cols, result["auth"]):
+            with col:
+                _show_row(level, text)
+    for level, text in result["notes"]:
+        _show_row(level, text)
+    if result["ok"]:
+        st.success("Consistent with the sender: " + ", ".join(result["ok"]) + ".")
     st.caption(
-        "Advisory only: these checks never change the verdict. The receiving mail server writes "
-        "these results and they can be forged if the mail wasn't delivered through a trusted server. "
-        "The app reads the results; it does not re-verify DNS records or signatures."
+        "Advisory only: these checks never change the verdict, and a mail server's results can be "
+        "forged if the email wasn't delivered through a trusted server."
     )
 
 
@@ -1009,6 +1162,7 @@ with st.container(border=True, key="card_inputs"):
     email_body = ""
     sender_domain = ""
     header_results = None
+    eml_files = {}
 
     if input_mode == "Manual Input":
         req_label("Enter Email Subject Line")
@@ -1056,6 +1210,7 @@ with st.container(border=True, key="card_inputs"):
                 subject, email_body = parsed["subject"], parsed["body"]
                 sender_domain = parsed["sender_domain"]
                 header_results = parsed["header_results"]
+                eml_files = parsed["files"]
 
                 # Prefill the widgets once per newly uploaded file
                 sig = (uploaded_eml.name, len(raw))
@@ -1204,12 +1359,7 @@ with st.container(border=True, key="card_results"):
                 for u in re.findall(r"https?://[^\s]+|www\.[^\s]+", combined_text)
             ]
 
-            attachment_results = [
-                analyze_attachment_filename(name)
-                for name in attachment_filenames
-            ]
-
-            progress_bar.progress(35, text="Checking links and sender domain with VirusTotal...")
+            progress_bar.progress(35, text="Checking links, sender domain and attachments with VirusTotal...")
             if extracted_urls:
                 vt_flagged, link_error = check_virustotal_links(extracted_urls[:5])
             else:
@@ -1220,6 +1370,25 @@ with st.container(border=True, key="card_results"):
                 st.warning("The provided sender domain doesn't look like a valid domain. The sender-domain check was skipped.")
             domain_hits, domain_error = check_virustotal_domain(domain) if domain else (0, False)
             domain_flagged = domain_hits >= MIN_MALICIOUS_ENGINES
+
+            attachment_results = []
+            file_flagged = False
+            file_error = False
+            hash_lookups = 0
+            for name in attachment_filenames:
+                info = eml_files.get(name)
+                file_info = None
+                if info:
+                    file_info = dict(info)
+                    if hash_lookups < MAX_HASH_LOOKUPS:
+                        hash_lookups += 1
+                        hits, known, err = check_virustotal_hash(info["sha256"])
+                        file_info.update(vt_hits=hits, vt_known=known, vt_error=err)
+                        file_error = file_error or err
+                        file_flagged = file_flagged or hits >= MIN_MALICIOUS_ENGINES
+                    else:
+                        file_info["vt_skipped"] = True
+                attachment_results.append(analyze_attachment_filename(name, file_info))
 
             progress_bar.progress(75, text="Running phishing classification model...")
             phishing_prob = classify_email(
@@ -1238,15 +1407,17 @@ with st.container(border=True, key="card_results"):
         # Remove the loading bar once all checks and model inference finish
         progress_slot.empty()
 
-        vt_confirmed = vt_flagged or domain_flagged
+        vt_confirmed = vt_flagged or domain_flagged or file_flagged
         is_flagged = vt_confirmed or phishing_prob >= 0.5
 
         if vt_confirmed:
-            st.error("**Threat detected:** VirusTotal flagged at least one of this email's links or sender domain as malicious.")
+            st.error("**Threat detected:** VirusTotal flagged at least one of this email's links, sender domain or attachments as malicious.")
             result_bar(1.0, title="Flagged as malicious by VirusTotal")
             if domain_flagged:
                 st.error(f"**This sender domain is malicious.** Flagged by {domain_hits} security engines.")
                 st.code(defang_domain(domain), language=None)
+            if file_flagged:
+                st.error("**An attached file is flagged as malicious by VirusTotal.** See the attachment details below.")
             st.caption(
                 f"The email classifier's independent prediction was "
                 f"{phishing_prob * 100:.1f}% phishing. VirusTotal findings takes priority."
@@ -1276,10 +1447,16 @@ with st.container(border=True, key="card_results"):
                     "Filename analysis was skipped."
                 )
 
-        if domain_error:
-            st.warning("VirusTotal couldn't check the sender domain (rate limit or network issue).")
-        if link_error:
-            st.warning("VirusTotal couldn't check some links (rate limit or network issue).")
+        failed = [label for label, bad in (
+            ("the sender domain", domain_error),
+            ("some links", link_error),
+            ("an attachment", file_error),
+        ) if bad]
+        if failed:
+            st.warning(
+                f"VirusTotal couldn't check {', '.join(failed)} (rate limit, network issue or missing API key). "
+                "Those checks were skipped, so the result above doesn't include them."
+            )
 
         if is_flagged:
             with st.expander("Read More - How was this email analyzed?"):
