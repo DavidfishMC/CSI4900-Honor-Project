@@ -1302,14 +1302,19 @@ def result_bar(p_phish: float, title: str = None):
             if p_phish >= 0.5
             else f"{legit_pct:.1f}% Legitimacy Probability"
         )
+    # The winning side goes first (on the left)
+    segments = [("Phishing", phish_pct, "#d93025"), ("Legitimate", legit_pct, "#1e8e3e")]
+    if p_phish < 0.5:
+        segments.reverse()
+    (left_name, left_pct, left_color), (right_name, right_pct, right_color) = segments
     st.markdown(f"### {title}")
     st.markdown(
         f"""<div style="display:flex;height:26px;border-radius:8px;overflow:hidden;">
-<div style="width:{legit_pct:.1f}%;background:#1e8e3e;"></div>
-<div style="width:{phish_pct:.1f}%;background:#d93025;"></div>
+<div style="width:{left_pct:.1f}%;background:{left_color};"></div>
+<div style="width:{right_pct:.1f}%;background:{right_color};"></div>
 </div>
 <div style="display:flex;justify-content:space-between;font-size:13px;margin-top:4px;">
-<span>Legitimate {legit_pct:.1f}%</span><span>Phishing {phish_pct:.1f}%</span>
+<span>{left_name} {left_pct:.1f}%</span><span>{right_name} {right_pct:.1f}%</span>
 </div>""",
         unsafe_allow_html=True,
     )
