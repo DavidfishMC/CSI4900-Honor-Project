@@ -383,6 +383,357 @@ def show_attack_section(findings):
                "happen if the recipient interacts with the email.")
 
 
+# ---------- Defense advice: MITRE D3FEND (loaded at runtime) + plain steps ----------
+# D3FEND links defensive techniques to ATT&CK techniques through shared "digital artifacts"
+# (Email, URL, file ...). Aruka downloads MITRE's published D3FEND ontology (MIT licence),
+# caches it for a week, and works out the defenses for each detected technique itself, so new
+# D3FEND content shows up without a code change. MITRE labels these links inferred/experimental.
+# If the download or parse fails, a small offline fallback table is used (see below).
+D3FEND_TTL_URL = ("https://raw.githubusercontent.com/d3fend/d3fend-ontology/"
+                  "develop/src/ontology/d3fend-protege.ttl")
+D3FEND_TACTIC_ORDER = ("Detect", "Isolate", "Harden", "Evict", "Restore", "Deceive", "Model")
+D3_MAX_PER_TACTIC = 6
+_D3_META = {"enables", "kb-reference", "implemented-by", "d3fend-id", "date"}   # bookkeeping, not artifacts
+_D3_IGNORE = {"TechniqueReference", "dateTime", "string", "Procedure", "Access", "OffensiveTactic", "DigitalArtifact", "Artifact",
+              "DigitalInformationBearer", "Thing"} | set(D3FEND_TACTIC_ORDER)
+
+
+@st.cache_data(ttl=7 * 24 * 3600, show_spinner="Loading MITRE D3FEND data...")
+def load_d3fend_data(source=D3FEND_TTL_URL):
+    """Return {'defs': {...}, 'off': {...}} reduced from the D3FEND ontology."""
+    from rdflib import Graph, Namespace, RDF, RDFS, OWL, BNode, URIRef
+    if source.startswith("http"):
+        r = requests.get(source, timeout=60)
+        r.raise_for_status()
+        text = r.text
+    else:
+        with open(source, encoding="utf-8") as f:
+            text = f.read()
+    g = Graph()
+    g.parse(data=text, format="turtle")
+    D = Namespace("http://d3fend.mitre.org/ontologies/d3fend.owl#")
+    local = lambda u: str(u).split("#")[-1]
+
+    def restrictions(c):
+        out = []
+        for o in g.objects(c, RDFS.subClassOf):
+            if isinstance(o, BNode) and (o, RDF.type, OWL.Restriction) in g:
+                p = g.value(o, OWL.onProperty)
+                f = g.value(o, OWL.someValuesFrom)
+                if p is not None and isinstance(f, URIRef):
+                    out.append((local(p), local(f)))
+        return out
+
+    parents_cache, anc_cache = {}, {}
+
+    def parents(c):
+        if c not in parents_cache:
+            parents_cache[c] = [o for o in g.objects(c, RDFS.subClassOf) if isinstance(o, URIRef)]
+        return parents_cache[c]
+
+    def ancestors(c):
+        if c not in anc_cache:
+            seen, stack = set(), list(parents(c))
+            while stack:
+                x = stack.pop()
+                if x not in seen:
+                    seen.add(x)
+                    stack.extend(parents(x))
+            anc_cache[c] = seen
+        return anc_cache[c]
+
+    def inherited(c):
+        res = []
+        for k in [c, *ancestors(c)]:
+            res += restrictions(k)
+        return res
+
+    def usable(name):
+        return name not in _D3_IGNORE and not re.fullmatch(r"TA\d+", name)
+
+    defs = {}
+    for c in g.subjects(D["d3fend-id"], None):
+        rest = inherited(c)
+        tactic = next((f for p, f in rest if p == "enables" and f in D3FEND_TACTIC_ORDER), None)
+        if not tactic:
+            continue
+        arts = sorted({f for p, f in rest if p not in _D3_META and usable(f)})
+        d3id = str(g.value(c, D["d3fend-id"]))
+        definition = str(g.value(c, D["definition"]) or "").strip()
+        defs[d3id] = {"name": str(g.value(c, RDFS.label)), "tactic": tactic, "cls": local(c),
+                      "definition": definition, "artifacts": arts}
+
+    off = {}
+    for c in g.subjects(D["attack-id"], None):
+        tid = str(g.value(c, D["attack-id"]))
+        arts = set()
+        for p, f in inherited(c):
+            if p not in _D3_META and usable(f):
+                arts.add(f)
+        off[tid] = sorted(arts)
+    direct = {tid: list(arts) for tid, arts in off.items()}
+    # expand each offensive artifact with its own ancestors (Email -> its parent classes)
+    name_to_uri = {local(u): u for u in {s for s in g.subjects(RDFS.subClassOf, None) if isinstance(s, URIRef)}}
+    for tid, arts in off.items():
+        full = set(arts)
+        for a in arts:
+            u = name_to_uri.get(a)
+            if u is not None:
+                full |= {local(x) for x in ancestors(u) if usable(local(x))}
+        off[tid] = sorted(full)
+    return {"defs": defs, "off": off, "direct": direct}
+
+
+# Offline fallback, used only if the live data can't be loaded. Technique -> D3FEND IDs.
+D3_FALLBACK = {
+    "T1566.001": ("D3-FH", "D3-FA", "D3-DA", "D3-CQ", "D3-CF", "D3-EF", "D3-ER", "D3-SRA", "D3-SMRA"),
+    "T1566.002": ("D3-UA", "D3-URA", "D3-HD", "D3-EF", "D3-OTF", "D3-ER", "D3-SRA", "D3-SMRA"),
+    "T1204.001": ("D3-UA", "D3-HD", "D3-IAA", "D3-OTF", "D3-EF"),
+}
+D3_FALLBACK_INFO = {
+    "D3-FH": ("File Hashing", "Detect", "FileHashing"), "D3-FA": ("File Analysis", "Detect", "FileAnalysis"),
+    "D3-DA": ("Dynamic Analysis", "Detect", "DynamicAnalysis"), "D3-UA": ("URL Analysis", "Detect", "URLAnalysis"),
+    "D3-URA": ("URL Reputation Analysis", "Detect", "URLReputationAnalysis"),
+    "D3-HD": ("Homoglyph Detection", "Detect", "HomoglyphDetection"),
+    "D3-IAA": ("Identifier Activity Analysis", "Detect", "IdentifierActivityAnalysis"),
+    "D3-SRA": ("Sender Reputation Analysis", "Detect", "SenderReputationAnalysis"),
+    "D3-SMRA": ("Sender MTA Reputation Analysis", "Detect", "SenderMTAReputationAnalysis"),
+    "D3-EF": ("Email Filtering", "Isolate", "EmailFiltering"), "D3-CQ": ("Content Quarantine", "Isolate", "ContentQuarantine"),
+    "D3-CF": ("Content Filtering", "Isolate", "ContentFiltering"),
+    "D3-OTF": ("Outbound Traffic Filtering", "Isolate", "OutboundTrafficFiltering"),
+    "D3-ER": ("Email Removal", "Evict", "EmailRemoval"),
+}
+
+# Only the first sentence of D3FEND's definition is shown.
+def _first_sentence(text, limit=170):
+    text = " ".join(text.split())
+    m = re.match(r"(.+?[.!?])(\s|$)", text)
+    s = m.group(1) if m else text
+    return s if len(s) <= limit else s[:limit - 1].rstrip() + "…"
+
+
+def get_defenses(tids):
+    """Return (rows, uncovered_tids, source). Each row: id, name, tactic, cls, meaning, techs, score."""
+    try:
+        data = load_d3fend_data()
+        source = "live"
+        defs, off, direct = data["defs"], data["off"], data["direct"]
+        by_id = {}
+        covered = set()
+        for tid in tids:
+            tart = set(off.get(tid, []))
+            for d3id, d in defs.items():
+                matched = tart & set(d["artifacts"])
+                if matched:
+                    covered.add(tid)
+                    row = by_id.setdefault(d3id, {
+                        "id": d3id, "name": d["name"], "tactic": d["tactic"], "cls": d["cls"],
+                        "meaning": _first_sentence(d["definition"]), "techs": [], "matched": set(), "direct": set(),
+                        "n_art": max(len(d["artifacts"]), 1)})
+                    row["techs"].append(tid)
+                    row["matched"] |= matched
+                    row["direct"] |= matched & set(direct.get(tid, []))
+        rows = list(by_id.values())
+        for r in rows:
+            # precision: how much of the defense's own scope this email's artifacts cover
+            # matching the technique's own artifacts (Email, URL...) beats matching only through
+            # a broad parent class (NetworkTraffic...), so specific defenses rank first
+            r["score"] = (1 + len(r["direct"]) / r["n_art"]) if r["direct"] else len(r["matched"]) / r["n_art"] / 10
+    except Exception:
+        source = "fallback"
+        rows, covered, by_id = [], set(), {}
+        for tid in tids:
+            for d3id in D3_FALLBACK.get(tid, ()):
+                name, tactic, cls = D3_FALLBACK_INFO[d3id]
+                covered.add(tid)
+                row = by_id.setdefault(d3id, {"id": d3id, "name": name, "tactic": tactic, "cls": cls,
+                                              "meaning": "", "techs": [], "score": 1})
+                row["techs"].append(tid)
+        rows = list(by_id.values())
+    uncovered = [t for t in tids if t not in covered]
+    return rows, uncovered, source
+
+
+# What the person holding the email should do, keyed by technique.
+NOW_STEPS = {
+    "T1566.002": [
+        "Don't click the link. If you already did, close the page, don't enter anything, and change the password for any account you use on that site.",
+        "Type the real company's address into your browser yourself instead of using the email's link.",
+    ],
+    "T1566.001": [
+        "Don't open the attachment. If you already did, disconnect from the network, run a full antivirus scan and tell your IT/security team.",
+        "Don't enable macros or 'Enable content', even if the document asks you to.",
+    ],
+    "T1036.007": [
+        "A file whose name hides its real type (like 'invoice.pdf.exe') is a classic trick. Delete it without opening it.",
+    ],
+    "T1583.001": [
+        "Block the sender's domain in your mail client or ask IT to block it, and don't reply.",
+    ],
+    "T1566.004": [
+        "Don't call the number in the email. Find the company's number on its official website or your card and call that instead.",
+        "Never read out codes or install remote-access software for someone who contacted you first.",
+    ],
+}
+ALWAYS_STEPS = [
+    "Report it to your IT/security team or the reporting button in your mail app. Forwarding it as an attachment keeps the headers.",
+    "Don't reply, and don't forward it to colleagues.",
+    "If you shared a password or card details, change the password right away, turn on MFA and contact your bank.",
+]
+_HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}$")
+_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def build_block_rules(sender_domain, urls, hashes):
+    """Ready-to-paste rule snippets from what Aruka found. Inputs are validated before use."""
+    from urllib.parse import urlparse
+    hosts = []
+    for u in urls or []:
+        try:
+            h = (urlparse(u).hostname or "").lower()
+        except ValueError:
+            continue
+        if _HOST_RE.match(h) and h not in hosts:
+            hosts.append(h)
+    hosts = hosts[:10]
+    sd = (sender_domain or "").lower()
+    sd = sd if _HOST_RE.match(sd) else None
+    hs = [h.lower() for h in (hashes or []) if _SHA_RE.match(h.lower())]
+    rules = {}
+    if sd or hosts or hs:
+        m365 = []
+        if sd:
+            m365.append(f'New-TenantAllowBlockListItems -ListType Sender -Block -Entries "{sd}" -NoExpiration')
+        if hosts:
+            m365.append('New-TenantAllowBlockListItems -ListType Url -Block -Entries '
+                        + ",".join(f'"{h}"' for h in hosts) + " -NoExpiration")
+        if hs:
+            m365.append('New-TenantAllowBlockListItems -ListType FileHash -Block -Entries '
+                        + ",".join(f'"{h}"' for h in hs) + " -NoExpiration")
+        rules["Microsoft 365 (Exchange Online PowerShell)"] = "\n".join(m365)
+    if sd:
+        rules["Postfix (sender_access, then run postmap)"] = f"{sd} REJECT Blocked: sender domain flagged as malicious"
+    if sd or hosts:
+        rpz = []
+        for h in ([sd] if sd else []) + hosts:
+            rpz += [f"{h} CNAME .", f"*.{h} CNAME ."]
+        rules["DNS response policy zone (RPZ)"] = "\n".join(rpz)
+    return rules
+
+
+def _d3_line(r):
+    meaning = f": {r['meaning']}" if r.get("meaning") else ""
+    return f"- [**{r['name']}** ({r['id']})](https://d3fend.mitre.org/technique/d3f:{r['cls']}/){meaning}"
+
+
+PHISHING_TECHNIQUE = "T1566"                       # ATT&CK's Phishing; its sub-techniques are found in the data
+D3_SHOWN_TACTICS = ("Detect", "Isolate", "Harden", "Evict")
+D3_PER_TACTIC = 3
+D3_GENERAL_MAX = 5
+PREVENT_TIPS = (
+    "Turn on MFA everywhere, ideally a passkey or authenticator app.",
+    "Check the real sender address and where a link goes before clicking, and slow down on urgent requests.",
+)
+
+
+def _attack_name(tid):
+    try:
+        return load_attack_data()["techniques"].get(tid, {}).get("name", "")
+    except Exception:
+        return ""
+
+
+def show_what_to_do(findings):
+    """Short, plain-language advice shown right under the result bar."""
+    steps, seen = [], set()
+    for tid, _ in findings:
+        for s in NOW_STEPS.get(tid, []):
+            if s not in seen:
+                seen.add(s)
+                steps.append(s)
+    with st.container(border=True):
+        st.markdown("**What to do**")
+        for s in steps[:2] + ALWAYS_STEPS:
+            st.markdown(f"- {s}")
+        st.markdown("**To avoid this next time**")
+        for s in PREVENT_TIPS:
+            st.markdown(f"- {s}")
+
+
+def _phishing_family():
+    try:
+        off = load_d3fend_data()["off"]
+        fam = sorted(t for t in off if t.startswith(PHISHING_TECHNIQUE + "."))
+    except Exception:
+        fam = sorted(t for t in D3_FALLBACK if t.startswith(PHISHING_TECHNIQUE + "."))
+    return fam
+
+
+def show_defense_section(findings, rule_ctx=None):
+    """MITRE D3FEND box: defenses paired with the ATT&CK techniques found (or general phishing)."""
+    tids = [tid for tid, _ in findings]
+    fallback_used = False
+    st.caption("For IT/security teams and the curious. D3FEND is MITRE's catalogue of defensive "
+               "techniques, linked to ATT&CK techniques.")
+
+    if tids:
+        no_data = []
+        for tid in tids:
+            rows, uncovered, source = get_defenses([tid])
+            fallback_used = fallback_used or source == "fallback"
+            if uncovered:
+                no_data.append(tid)
+                continue
+            st.markdown(f"#### [{tid}]({attack_url(tid)}) {_attack_name(tid)}")
+            for tac in D3_SHOWN_TACTICS:
+                group = sorted((r for r in rows if r["tactic"] == tac),
+                               key=lambda r: (-round(r["score"], 3), -len(r["techs"]), r["name"]))
+                if group:
+                    st.markdown(f"**{tac}**")
+                    for r in group[:D3_PER_TACTIC]:
+                        st.markdown(_d3_line(r))
+        if no_data:
+            st.caption("D3FEND has no specific defenses linked to " + ", ".join(no_data)
+                       + ". See the ATT&CK mitigations in the other box.")
+    else:
+        fam = _phishing_family()
+        rows, _, source = get_defenses(fam)
+        fallback_used = source == "fallback"
+        st.markdown(f"#### General phishing ([{PHISHING_TECHNIQUE}]({attack_url(PHISHING_TECHNIQUE)}) "
+                    f"{_attack_name(PHISHING_TECHNIQUE)})")
+        st.caption("No specific technique was detected, so these are the defenses D3FEND links to phishing emails in general.")
+        rows = [r for r in rows if r["tactic"] in ("Detect", "Isolate")]
+        # general phishing: favour defenses on the data types most phishing sub-techniques share
+        # (Email, URL...), not ones that only match through a broad parent class
+        try:
+            direct = load_d3fend_data()["direct"]
+            freq = {}
+            for t in fam:
+                for art in direct.get(t, []):
+                    freq[art] = freq.get(art, 0) + 1
+        except Exception:
+            freq = {}
+        rows.sort(key=lambda r: (-sum(freq.get(x, 0) for x in r.get("direct", ())) / r.get("n_art", 1),
+                                 -len(r["techs"]), r["name"]))
+        for r in rows[:D3_GENERAL_MAX]:
+            st.markdown(_d3_line(r))
+
+    if fallback_used:
+        st.warning("Couldn't load the live D3FEND data, so a short offline list is shown instead.")
+
+    rules = build_block_rules(**(rule_ctx or {}))
+    if rules:
+        st.markdown("#### Ready-to-paste block rules")
+        st.caption("Built from what was found in this email. Review before deploying: remove any "
+                   "legitimate domains, and check the syntax against your own mail gateway.")
+        for label, text in rules.items():
+            st.caption(label)
+            st.code(text, language=None)
+
+    st.caption("Source: MITRE D3FEND ontology (MIT licence). D3FEND's links to ATT&CK are inferred "
+               "from shared data types and are marked experimental by MITRE.")
+
+
 DANGEROUS_EXTENSIONS = {
     ".exe", ".scr", ".com", ".bat", ".cmd",
     ".ps1", ".vbs", ".vbe", ".js", ".jse",
@@ -1414,6 +1765,10 @@ with st.container(border=True, key="card_results"):
 
         vt_confirmed = vt_flagged or domain_flagged or file_flagged
         is_flagged = vt_confirmed or phishing_prob >= 0.5
+        findings = build_findings(
+            combined_text, extracted_urls, contains_attachment, attachment_type,
+            domain, domain_hits, attachment_results,
+        )
 
         if vt_confirmed:
             st.error("**Threat detected:** VirusTotal flagged at least one of this email's links, sender domain or attachments as malicious.")
@@ -1437,6 +1792,9 @@ with st.container(border=True, key="card_results"):
             st.success("No phishing detected by the model")
             result_bar(phishing_prob)
             st.caption("This is not a guarantee the email is safe. The lack of VirusTotal detections doesn't guarantee safety.")
+
+        if is_flagged:
+            show_what_to_do(findings)
 
         if domain and not domain_flagged:
             brand = lookalike_brand(domain)
@@ -1464,17 +1822,16 @@ with st.container(border=True, key="card_results"):
             )
 
         if is_flagged:
-            with st.expander("Read More - How was this email analyzed?"):
-                findings = build_findings(
-                    combined_text,
-                    extracted_urls,
-                    contains_attachment,
-                    attachment_type,
-                    domain,
-                    domain_hits,
-                    attachment_results,
-                )
+            with st.expander("MITRE ATT&CK details"):
                 show_attack_section(findings)
+            with st.expander("MITRE D3FEND framework"):
+                rule_ctx = {
+                    "sender_domain": domain if domain_flagged else None,
+                    "urls": extracted_urls,
+                    "hashes": [r["sha256"] for r in attachment_results
+                               if r.get("sha256") and (r.get("vt_hits") or 0) >= MIN_MALICIOUS_ENGINES],
+                }
+                show_defense_section(findings, rule_ctx)
         if input_mode == "Drag & Drop" and header_results is not None:
             with st.expander("Email Header Details (from the .eml file)"):
                 show_header_results(header_results)
@@ -1496,7 +1853,7 @@ with st.sidebar:
         "- *Virustotal Database Check:* The sender domain and all links in the email are checked against a Virustotal database. If the sender domain or any links are found to be malicious, the email returns as phishing probability 100% every time.\n"
         "- *Phishing Probability:* An email with phishing probability of 50% or more is classified as phishing.\n"
         "- *Filename Analysis:* If attachments and their filenames are provided, filename analysis will provide recommendations depending on if the filename seems malicious or not."
-        "- *Read More:* For advanced users. If a email is detected as phishing, the read more dropdown that appears provides more information on phishing techniques."
+        "- *MITRE ATT&CK details / MITRE D3FEND framework:* For advanced users. If an email is detected as phishing, these dropdowns explain the attack techniques found and the defenses MITRE D3FEND links to each one."
     )
 
     st.divider()
