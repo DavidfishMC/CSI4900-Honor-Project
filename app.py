@@ -554,32 +554,33 @@ def get_defenses(tids):
     return rows, uncovered, source
 
 
-# What the person holding the email should do, keyed by technique.
+# Plain-language advice for an everyday person, keyed by technique.
 NOW_STEPS = {
     "T1566.002": [
-        "Don't click the link. If you already did, close the page, don't enter anything, and change the password for any account you use on that site.",
-        "Type the real company's address into your browser yourself instead of using the email's link.",
+        "Don't click the links in this email. If you already did, close the page without typing anything, and change the password for any account you use on that site.",
+        "If you need to check something, type the company's website address into your browser yourself.",
     ],
     "T1566.001": [
-        "Don't open the attachment. If you already did, disconnect from the network, run a full antivirus scan and tell your IT/security team.",
-        "Don't enable macros or 'Enable content', even if the document asks you to.",
+        "Don't open the attachment. If you already did, disconnect from the internet, run a full antivirus scan, and don't type any passwords until it's clean.",
+        "Never click 'Enable content' or 'Enable macros', even if the file asks you to.",
     ],
     "T1036.007": [
-        "A file whose name hides its real type (like 'invoice.pdf.exe') is a classic trick. Delete it without opening it.",
+        "The attachment's name hides what kind of file it really is (like 'invoice.pdf.exe'). Delete it without opening it.",
     ],
     "T1583.001": [
-        "Block the sender's domain in your mail client or ask IT to block it, and don't reply.",
+        "The sender's address comes from a domain flagged as malicious. Block the sender and mark the email as spam or phishing.",
     ],
     "T1566.004": [
-        "Don't call the number in the email. Find the company's number on its official website or your card and call that instead.",
-        "Never read out codes or install remote-access software for someone who contacted you first.",
+        "Don't call the number in the email. Look up the company's real number on its official website or your card and call that instead.",
+        "Never read out codes or install apps for someone who contacted you first.",
     ],
 }
 ALWAYS_STEPS = [
-    "Report it to your IT/security team or the reporting button in your mail app. Forwarding it as an attachment keeps the headers.",
-    "Don't reply, and don't forward it to colleagues.",
-    "If you shared a password or card details, change the password right away, turn on MFA and contact your bank.",
+    "Don't reply or forward it. Delete it, or use 'Report phishing' in your email app.",
+    "If you already entered a password or card details, change that password now, turn on two-step verification, and call your bank if it was a card.",
 ]
+COMPANY_STEP = ("At work or school, report it to your IT or security team (forward it as an attachment) "
+                "and tell them right away if you opened a file or entered a password.")
 _HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -630,10 +631,8 @@ PHISHING_TECHNIQUE = "T1566"                       # ATT&CK's Phishing; its sub-
 D3_SHOWN_TACTICS = ("Detect", "Isolate", "Harden", "Evict")
 D3_PER_TACTIC = 3
 D3_GENERAL_MAX = 5
-PREVENT_TIPS = (
-    "Turn on MFA everywhere, ideally a passkey or authenticator app.",
-    "Check the real sender address and where a link goes before clicking, and slow down on urgent requests.",
-)
+PREVENT_TIP = ("To avoid this next time: turn on two-step verification and check where a link goes "
+               "before you click it.")
 
 
 def _attack_name(tid):
@@ -645,19 +644,16 @@ def _attack_name(tid):
 
 def show_what_to_do(findings):
     """Short, plain-language advice shown right under the result bar."""
-    steps, seen = [], set()
+    specific = []
     for tid, _ in findings:
-        for s in NOW_STEPS.get(tid, []):
-            if s not in seen:
-                seen.add(s)
-                steps.append(s)
+        for step in NOW_STEPS.get(tid, []):
+            if step not in specific:
+                specific.append(step)
+    points = (specific[:1] + ALWAYS_STEPS)[:2]
     with st.container(border=True):
         st.markdown("**What to do**")
-        for s in steps[:2] + ALWAYS_STEPS:
-            st.markdown(f"- {s}")
-        st.markdown("**To avoid this next time**")
-        for s in PREVENT_TIPS:
-            st.markdown(f"- {s}")
+        for step in points + [PREVENT_TIP, COMPANY_STEP]:
+            st.markdown(f"- {step}")
 
 
 def _phishing_family():
@@ -1820,6 +1816,9 @@ with st.container(border=True, key="card_results"):
                 f"VirusTotal couldn't check {', '.join(failed)} (rate limit, network issue or missing API key). "
                 "Those checks were skipped, so the result above doesn't include them."
             )
+
+        if is_flagged or (input_mode == "Drag & Drop" and header_results is not None):
+            st.markdown("**Optional information**")
 
         if is_flagged:
             with st.expander("MITRE ATT&CK details"):
