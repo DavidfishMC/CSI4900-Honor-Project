@@ -9,6 +9,8 @@ import torch
 import os
 import glob
 import hashlib
+import html
+from datetime import datetime, timezone
 from transformers import DistilBertModel, DistilBertTokenizer
 from difflib import SequenceMatcher
 from transformers import AutoModel, AutoTokenizer
@@ -642,18 +644,14 @@ def _attack_name(tid):
         return ""
 
 
-def show_what_to_do(findings):
-    """Short, plain-language advice shown right under the result bar."""
+def what_to_do_steps(findings):
+    """Short, plain-language advice: 2 steps, a prevention tip and a work/school line."""
     specific = []
     for tid, _ in findings:
         for step in NOW_STEPS.get(tid, []):
             if step not in specific:
                 specific.append(step)
-    points = (specific[:1] + ALWAYS_STEPS)[:2]
-    with st.container(border=True):
-        st.markdown("**What to do**")
-        for step in points + [PREVENT_TIP, COMPANY_STEP]:
-            st.markdown(f"- {step}")
+    return (specific[:1] + ALWAYS_STEPS)[:2] + [PREVENT_TIP, COMPANY_STEP]
 
 
 def _phishing_family():
@@ -873,7 +871,7 @@ def show_attachment_results(results):
     if not results:
         return
 
-    st.subheader("Attachment Filename Analysis")
+    st.markdown('<div class="res-label">Attachment details</div>', unsafe_allow_html=True)
 
     for result in results:
         st.markdown(f"**{result['filename']}**")
@@ -1654,7 +1652,7 @@ def result_bar(p_phish: float, title: str = None):
     if p_phish < 0.5:
         segments.reverse()
     (left_name, left_pct, left_color), (right_name, right_pct, right_color) = segments
-    st.markdown(f"### {title}")
+    st.markdown(f"#### {title}")
     st.markdown(
         f"""<div style="display:flex;height:26px;border-radius:8px;overflow:hidden;">
 <div style="width:{left_pct:.1f}%;background:{left_color};"></div>
@@ -1683,6 +1681,137 @@ def render_empty_results_placeholder(validation_msg: str = None):
 
 
 REVIEW_THRESHOLD = 0.35
+
+# ---------- Results dashboard (cards) ----------
+RESULT_CARD_CSS = """
+<style>
+    /* Result cards sit inside the results panel, whose inner wrappers are made transparent */
+    [class*="st-key-card_"] [class*="st-key-res_"] {
+        background-color: rgba(255, 255, 255, 0.78) !important;
+        border: 1px solid rgba(15, 23, 42, 0.08) !important;
+        border-radius: 14px !important;
+        box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06) !important;
+        padding: 1rem 1.1rem !important;
+        height: 100%;
+    }
+    /* Cards in the same row share one height */
+    [data-testid="stColumn"] > [data-testid="stVerticalBlock"] > [data-testid="stLayoutWrapper"]:has(> [class*="st-key-res_"]) {
+        flex: 1 1 auto;
+    }
+    .res-list { margin: 0; padding-left: 1.1rem; font-size: 0.9rem; color: #1f2937; }
+    .res-list li { margin: 0 0 0.45rem; line-height: 1.45; }
+    .res-list li:last-child { margin-bottom: 0; }
+    .res-label { font-size: 0.8rem; font-weight: 600; color: #6b7280; text-transform: uppercase;
+                 letter-spacing: 0.04em; margin-bottom: 0.35rem; }
+    .res-verdict { display: flex; align-items: center; gap: 0.75rem; }
+    .res-verdict-icon { font-size: 2.2rem; line-height: 1; }
+    .res-verdict-text { font-size: 1.45rem; font-weight: 700; line-height: 1.2; }
+    .res-verdict-sub { font-size: 0.88rem; color: #4b5563; margin-top: 0.4rem; }
+    .res-kv { display: flex; justify-content: space-between; gap: 0.75rem; font-size: 0.88rem;
+              padding: 0.28rem 0; border-bottom: 1px solid rgba(15, 23, 42, 0.06); }
+    .res-kv:last-child { border-bottom: none; }
+    .res-kv span:first-child { color: #6b7280; white-space: nowrap; }
+    .res-kv span:last-child { color: #1f2937; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+    .res-optional { font-size: 0.8rem; font-weight: 600; color: #6b7280; text-transform: uppercase;
+                    letter-spacing: 0.04em; margin: 0.6rem 0 0.2rem; }
+</style>
+"""
+
+VERDICTS = {
+    "malicious":    ("⛔", "Dangerous",       "#c5221f", "VirusTotal flagged part of this email as malicious."),
+    "phishing":     ("⚠️", "Likely phishing", "#c5221f", "The AI model thinks this email is phishing."),
+    "inconclusive": ("❔", "Suspicious",      "#b06000", "The model isn't confident. Review this email carefully."),
+    "safe":         ("✅", "Looks safe",      "#137333", "No phishing signs found. That isn't a guarantee."),
+}
+
+
+def _card_label(text):
+    st.markdown(f'<div class="res-label">{text}</div>', unsafe_allow_html=True)
+
+
+def _kv_rows(rows):
+    st.markdown(
+        "".join(f'<div class="res-kv"><span>{html.escape(k)}</span><span>{html.escape(str(v))}</span></div>'
+                for k, v in rows),
+        unsafe_allow_html=True,
+    )
+
+
+def show_results_dashboard(r):
+    st.markdown(RESULT_CARD_CSS, unsafe_allow_html=True)
+    p = r["phishing_prob"]
+    if r["vt_confirmed"]:
+        state = "malicious"
+    elif p >= 0.5:
+        state = "phishing"
+    elif p >= REVIEW_THRESHOLD:
+        state = "inconclusive"
+    else:
+        state = "safe"
+    icon, label, color, sub = VERDICTS[state]
+
+    if r["is_flagged"]:
+        steps = what_to_do_steps(r["findings"])
+    elif state == "inconclusive":
+        steps = ["Don't click links or open attachments until you've confirmed with the sender "
+                 "another way, like a known phone number.", PREVENT_TIP]
+    else:
+        steps = ["No action needed, but stay careful with unexpected requests for money, "
+                 "passwords or codes.", PREVENT_TIP]
+
+    # Row 1: verdict | what to do | summary
+    c1, c2, c3 = st.columns([1, 1.45, 1.15])
+    with c1:
+        with st.container(key="res_verdict"):
+            _card_label("Result")
+            st.markdown(
+                f'<div class="res-verdict"><span class="res-verdict-icon">{icon}</span>'
+                f'<span class="res-verdict-text" style="color:{color};">{label}</span></div>'
+                f'<div class="res-verdict-sub">{sub}</div>',
+                unsafe_allow_html=True,
+            )
+    with c2:
+        with st.container(key="res_todo"):
+            _card_label("What to do")
+            st.markdown('<ul class="res-list">' + "".join(f"<li>{html.escape(x)}</li>" for x in steps)
+                        + "</ul>", unsafe_allow_html=True)
+    with c3:
+        with st.container(key="res_summary"):
+            _card_label("Summary")
+            hdr = r["headers"]
+            auth = (", ".join(t.replace(": ", " ") for _, t in hdr["auth"])
+                    if hdr and hdr["auth"] else "Not checked")
+            n_att = len(r["attachments"])
+            _kv_rows([
+                ("Sender domain", defang_domain(r["domain"]) if r["domain"] else "Not provided"),
+                ("Links found", len(r["urls"])),
+                ("Attachments", n_att if n_att else ("Yes" if r["has_attachment"] else "None")),
+                ("Authentication", auth),
+                ("Source", ".eml file" if r["from_eml"] else "Manual entry"),
+                ("Scanned", datetime.now(timezone.utc).strftime("%b %d, %Y %H:%M UTC")),
+            ])
+
+    # Row 2: phishing likelihood, full width
+    with st.container(key="res_likelihood"):
+        _card_label("Phishing likelihood")
+        if r["vt_confirmed"]:
+            result_bar(1.0, title="Flagged by VirusTotal")
+            st.caption(f"The AI model alone rated it {p * 100:.1f}% phishing. VirusTotal takes priority.")
+        else:
+            result_bar(p)
+
+    if r["domain_invalid"]:
+        st.warning("The sender domain entered isn't a valid domain, so it wasn't checked.")
+    if r["vt_failed"]:
+        st.warning(
+            f"VirusTotal couldn't check {', '.join(r['vt_failed'])} (rate limit, network issue or missing "
+            "API key). Those checks were skipped, so the result above doesn't include them."
+        )
+
+    if r["attachments"]:
+        with st.container(key="res_attachments"):
+            show_attachment_results(r["attachments"])
+
 
 with st.container(border=True, key="card_results"):
     res_header_col, res_btn_col = st.columns([6, 1], vertical_alignment="center")
@@ -1718,8 +1847,6 @@ with st.container(border=True, key="card_results"):
                 vt_flagged, link_error = False, False
 
             domain = normalize_domain(sender_domain) if sender_domain.strip() else None
-            if sender_domain.strip() and domain is None:
-                st.warning("The provided sender domain doesn't look like a valid domain. The sender-domain check was skipped.")
             domain_hits, domain_error = check_virustotal_domain(domain) if domain else (0, False)
             domain_flagged = domain_hits >= MIN_MALICIOUS_ENGINES
 
@@ -1766,59 +1893,21 @@ with st.container(border=True, key="card_results"):
             domain, domain_hits, attachment_results,
         )
 
-        if vt_confirmed:
-            st.error("**Threat detected:** VirusTotal flagged at least one of this email's links, sender domain or attachments as malicious.")
-            result_bar(1.0, title="Flagged as malicious by VirusTotal")
-            if domain_flagged:
-                st.error(f"**This sender domain is malicious.** Flagged by {domain_hits} security engines.")
-                st.code(defang_domain(domain), language=None)
-            if file_flagged:
-                st.error("**An attached file is flagged as malicious by VirusTotal.** See the attachment details below.")
-            st.caption(
-                f"The email classifier's independent prediction was "
-                f"{phishing_prob * 100:.1f}% phishing. VirusTotal findings takes priority."
-            )
-        elif phishing_prob >= 0.5:
-            st.error("Warning: Potential Phishing Detected")
-            result_bar(phishing_prob)
-        elif phishing_prob >= REVIEW_THRESHOLD:
-            st.warning("Inconclusive: The model leans legitimate but isn't confident. Review this email manually.")
-            result_bar(phishing_prob)
-        else:
-            st.success("No phishing detected by the model")
-            result_bar(phishing_prob)
-            st.caption("This is not a guarantee the email is safe. The lack of VirusTotal detections doesn't guarantee safety.")
-
-        if is_flagged:
-            show_what_to_do(findings)
-
-        if domain and not domain_flagged:
-            brand = lookalike_brand(domain)
-            if brand:
-                st.info(f"The sender domain {defang_domain(domain)} resembles '{brand}'. Verify it independently.")
-
-        if contains_attachment:
-            if attachment_results:
-                show_attachment_results(attachment_results)
-            else:
-                st.info(
-                    "An attachment was reported, but no filename was provided. "
-                    "Filename analysis was skipped."
-                )
-
-        failed = [label for label, bad in (
-            ("the sender domain", domain_error),
-            ("some links", link_error),
-            ("an attachment", file_error),
-        ) if bad]
-        if failed:
-            st.warning(
-                f"VirusTotal couldn't check {', '.join(failed)} (rate limit, network issue or missing API key). "
-                "Those checks were skipped, so the result above doesn't include them."
-            )
+        show_results_dashboard({
+            "phishing_prob": phishing_prob, "vt_confirmed": vt_confirmed, "is_flagged": is_flagged,
+            "findings": findings, "urls": extracted_urls, "vt_flagged": vt_flagged, "link_error": link_error,
+            "domain": domain, "domain_hits": domain_hits, "domain_flagged": domain_flagged,
+            "domain_error": domain_error, "domain_invalid": bool(sender_domain.strip()) and domain is None,
+            "attachments": attachment_results, "has_attachment": contains_attachment,
+            "headers": header_results if input_mode == "Drag & Drop" else None,
+            "from_eml": input_mode == "Drag & Drop",
+            "vt_failed": [label for label, bad in (
+                ("the sender domain", domain_error), ("some links", link_error), ("an attachment", file_error),
+            ) if bad],
+        })
 
         if is_flagged or (input_mode == "Drag & Drop" and header_results is not None):
-            st.markdown("**Optional information**")
+            st.markdown('<div class="res-optional">Optional information</div>', unsafe_allow_html=True)
 
         if is_flagged:
             with st.expander("MITRE ATT&CK details"):
