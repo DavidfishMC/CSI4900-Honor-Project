@@ -1159,22 +1159,52 @@ if os.path.exists(FISH_BORDER_PATH):
         unsafe_allow_html=True,
     )
 
+HEADER_LOGO_PATH = os.path.join(APP_DIR, "flying_fish.png")
+LOGO_HEIGHT_REM = 1.95     # wordmark height; about the cap height of the 2.25rem title
+LOGO_NUDGE_REM = 0.0       # nudge the logo down (+) or up (-) if it still looks off by a hair
+
+
+@st.cache_data(show_spinner=False)
+def load_header_logo_b64(path):
+    """Crop empty margins (transparent or plain background) off the logo so its words, not its padding,
+    line up with the title text. Falls back to the original file if Pillow can't process it."""
+    try:
+        import io
+        from PIL import Image, ImageChops
+        im = Image.open(path).convert("RGBA")
+        alpha = im.getchannel("A")
+        if alpha.getextrema()[0] < 250:                       # has real transparency
+            bbox = alpha.point(lambda v: 255 if v > 10 else 0).getbbox()
+        else:                                                 # opaque: crop the background colour
+            bg = Image.new("RGBA", im.size, im.getpixel((0, 0)))
+            bbox = ImageChops.difference(im, bg).convert("L").point(lambda v: 255 if v > 24 else 0).getbbox()
+        if bbox:
+            im = im.crop(bbox)
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        return base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        return get_base64_image(path)
+
+
+_header_logo = ""
+if os.path.exists(HEADER_LOGO_PATH):
+    _header_logo = (f'<img src="data:image/png;base64,{load_header_logo_b64(HEADER_LOGO_PATH)}" alt="Aruka" '
+                    f'style="height: {LOGO_HEIGHT_REM}rem; width: auto; display: block; '
+                    f'position: relative; top: {LOGO_NUDGE_REM}rem;" />')
+
 with st.container(border=True, key="card_header"):
-    if os.path.exists(LOGO_PATH):
-        logo_b64 = get_base64_image(LOGO_PATH)
-        st.markdown(
-            f"""
-            <div style="display: flex; align-items: center; gap: 14px; margin-bottom: 0.25rem;">
-                <img src="data:image/png;base64,{logo_b64}" width="54" height="54" style="object-fit: contain;" />
-                <h1 style="margin: 0; padding: 0; font-size: 2.25rem; font-weight: 700; color: #1f2937;">
-                    Aruka: Phishing Email Detector
-                </h1>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    else:
-        st.title("🎣 Phishing Email Detector")
+    st.markdown(
+        f"""
+        <div style="display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap; margin: 0 0 0.6rem 0;">
+            {_header_logo}
+            <h1 style="margin: 0; padding: 0; font-size: 2.25rem; font-weight: 700; color: #1f2937; line-height: 1;">
+                Phishing Email Detector
+            </h1>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     st.caption(
         "Think your email might be phishing? Input the email's information in the provided fields to find out!"
@@ -1484,6 +1514,53 @@ hour_options = {
         "4:00 PM": 16, "5:00 PM": 17, "6:00 PM": 18, "7:00 PM": 19,
         "8:00 PM": 20, "9:00 PM": 21, "10:00 PM": 22, "11:00 PM": 23,
     }
+TOGGLE_CSS = """
+<style>
+    /* Segmented toggle: Manual Input | Drag & Drop. The selected side fills with the accent color. */
+    .st-key-input_mode_toggle [data-testid="stRadio"] > div[role="radiogroup"] {
+        display: flex !important;
+        flex-direction: row !important;
+        gap: 0 !important;
+        width: 100% !important;
+        max-width: 300px !important;
+        padding: 4px !important;
+        border-radius: 12px !important;
+        background-color: rgba(15, 23, 42, 0.10) !important;
+    }
+    .st-key-input_mode_toggle [data-testid="stRadio"] label {
+        flex: 1 1 0 !important;
+        justify-content: center !important;
+        margin: 0 !important;
+        padding: 0.5rem 0.75rem !important;
+        border-radius: 9px !important;
+        cursor: pointer;
+        transition: background-color 0.15s ease;
+    }
+    .st-key-input_mode_toggle, .st-key-input_mode_toggle [data-testid="stRadio"] { width: 100% !important; }
+    .st-key-input_mode_toggle [data-testid="stRadio"] label p { white-space: nowrap; }
+    .st-key-input_mode_toggle [data-testid="stRadio"] [role="radiogroup"] > div { flex: 1 1 0 !important; }
+    .st-key-input_mode_toggle [data-testid="stRadio"] label[data-testid="stRadioOption"] { width: 100% !important; }
+    .st-key-input_mode_toggle [data-testid="stRadio"] label[data-testid="stRadioOption"] > div {
+        width: 100% !important; justify-content: center !important;
+    }
+    /* hide the round radio indicator */
+    .st-key-input_mode_toggle [data-testid="stRadio"] label[data-testid="stRadioOption"] > div > div:first-child {
+        display: none !important;
+    }
+    .st-key-input_mode_toggle [data-testid="stRadio"] label p {
+        text-align: center; width: 100%; font-weight: 600; color: #374151 !important;
+    }
+    .st-key-input_mode_toggle [data-testid="stRadio"] label:has(input:checked) {
+        background-color: #115240 !important;
+    }
+    .st-key-input_mode_toggle [data-testid="stRadio"] label:has(input:checked) p { color: #ffffff !important; }
+    .st-key-input_mode_toggle [data-testid="stRadio"] label:not(:has(input:checked)):hover {
+        background-color: rgba(15, 23, 42, 0.08) !important;
+    }
+</style>
+"""
+st.markdown(TOGGLE_CSS, unsafe_allow_html=True)
+
 with st.container(border=True, key="card_inputs"):
     # Header row: Subheader on the left, Clear Text button on the top-right
     header_col, btn_col = st.columns([6, 1], vertical_alignment="center")
@@ -1501,6 +1578,7 @@ with st.container(border=True, key="card_inputs"):
         ["Manual Input", "Drag & Drop"],
         horizontal=True,
         label_visibility="collapsed",
+        key="input_mode_toggle",
     )
 
     subject = ""
@@ -1704,7 +1782,6 @@ RESULT_CARD_CSS = """
     .res-label { font-size: 0.8rem; font-weight: 600; color: #6b7280; text-transform: uppercase;
                  letter-spacing: 0.04em; margin-bottom: 0.35rem; }
     .res-verdict { display: flex; align-items: center; gap: 0.75rem; }
-    .res-verdict-icon { font-size: 2.2rem; line-height: 1; }
     .res-verdict-text { font-size: 1.45rem; font-weight: 700; line-height: 1.2; }
     .res-verdict-sub { font-size: 0.88rem; color: #4b5563; margin-top: 0.4rem; }
     .res-kv { display: flex; justify-content: space-between; gap: 0.75rem; font-size: 0.88rem;
@@ -1718,10 +1795,10 @@ RESULT_CARD_CSS = """
 """
 
 VERDICTS = {
-    "malicious":    ("⛔", "Dangerous",       "#c5221f", "VirusTotal flagged part of this email as malicious."),
-    "phishing":     ("⚠️", "Likely phishing", "#c5221f", "The AI model thinks this email is phishing."),
-    "inconclusive": ("❔", "Suspicious",      "#b06000", "The model isn't confident. Review this email carefully."),
-    "safe":         ("✅", "Looks safe",      "#137333", "No phishing signs found. That isn't a guarantee."),
+    "malicious":    ("Dangerous",       "#c5221f", "VirusTotal flagged part of this email as malicious."),
+    "phishing":     ("Likely phishing", "#c5221f", "The AI model thinks this email is phishing."),
+    "inconclusive": ("Suspicious",      "#b06000", "The model isn't confident. Review this email carefully."),
+    "safe":         ("Looks safe",      "#137333", "No phishing signs found. That isn't a guarantee."),
 }
 
 
@@ -1748,7 +1825,7 @@ def show_results_dashboard(r):
         state = "inconclusive"
     else:
         state = "safe"
-    icon, label, color, sub = VERDICTS[state]
+    label, color, sub = VERDICTS[state]
 
     if r["is_flagged"]:
         steps = what_to_do_steps(r["findings"])
@@ -1765,8 +1842,7 @@ def show_results_dashboard(r):
         with st.container(key="res_verdict"):
             _card_label("Result")
             st.markdown(
-                f'<div class="res-verdict"><span class="res-verdict-icon">{icon}</span>'
-                f'<span class="res-verdict-text" style="color:{color};">{label}</span></div>'
+                f'<div class="res-verdict"><span class="res-verdict-text" style="color:{color};">{label}</span></div>'
                 f'<div class="res-verdict-sub">{sub}</div>',
                 unsafe_allow_html=True,
             )
