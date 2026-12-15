@@ -2029,7 +2029,7 @@ with st.sidebar:
     )
 
 LOGO_PATH = os.path.join(APP_DIR, "phishing_logo.png")
-BG_IMAGE_PATH = os.path.join(APP_DIR, "fish_background.png")
+BG_IMAGE_PATH = os.path.join(APP_DIR, "backgroundwhite.jpg")
 
 bg_css = "background-color: #e9edf2 !important;"
 if os.path.exists(BG_IMAGE_PATH):
