@@ -11,9 +11,7 @@ This project was created by two UOttawa Students (David Chen and Ryan Guo) under
 **Repository File Structure**
 - Honor's_Project.ipynb: The primary Jupyter Notebook containing the scripts to  the data pipeline, model training workflows, feature engineering, and evaluation logic.
 - app.py: The main Streamlit web application script.
-- model.safetensors.part0: Split safetensors weight shards storing the fine-tuned DistilBERT model parameters, broken into parts to stay within GitHub file size limits.
-- model.safetensors.part1: Split safetensors weight shards storing the fine-tuned DistilBERT model parameters, broken into parts to stay within GitHub file size limits.
-- model.safetensors.part2: Split safetensors weight shards storing the fine-tuned DistilBERT model parameters, broken into parts to stay within GitHub file size limits.
+- model.safetensors.part(0-5): Split safetensors weight shards storing the fine-tuned DistilBERT model parameters, broken into parts to stay within GitHub file size limits. There are 6 files in total.
 - phishing_email_detection_dataset_original.csv: The original unmodified dataset containing email samples and features from Kaggle
 - phishing_email_detection_dataset_train.csv: The cleaned and encoded dataset containing the data that the model trains with directly.
 - phishing_email_detection_dataset_test.csv: The cleaned and encoded dataset containing the data that the model tests on directly.
