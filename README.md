@@ -25,6 +25,6 @@ This project was created by two UOttawa Students (David Chen and Ryan Guo) under
 - x_columns_only.csv: A header-only schema file containing just the column names, used by the web app to maintain exact feature alignment without exceeding GitHub file size limits.
 
 **User Guide**
-- Open the web application by clicking the provided link: https://arukaphising.streamlit.app/
+- Open the web application by clicking the provided link: https://arukaphishing.streamlit.app/
 - Follow the instructions provided on the web application.
 
