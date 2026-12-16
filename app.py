@@ -53,7 +53,7 @@ def load_artifacts():
     model = joblib.load(os.path.join(APP_DIR, "phishing_ensemble_model.pkl"))
     selector = joblib.load(os.path.join(APP_DIR, "selector.pkl"))
     selector_mi = joblib.load(os.path.join(APP_DIR, "selector_mi.pkl"))
-    all_cols = pd.read_csv(os.path.join(APP_DIR, "x_columns_only.csv"), nrows=0).columns
+    all_cols = pd.Index(pd.read_csv(os.path.join(APP_DIR, "x_columns_only.csv"))["feature"])
 
     assemble_weights(APP_DIR, "model.safetensors")
 
