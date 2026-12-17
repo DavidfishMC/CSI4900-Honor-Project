@@ -357,12 +357,12 @@ def show_attack_section(findings):
 
     techs, tactics = data["techniques"], data["tactics"]
     stages = {s: [] for s in STAGE_ORDER}
-    for tid, evidence in findings:                       # stage comes from MITRE's data
+    for tid, evidence in findings:                       
         for phase in techs.get(tid, {}).get("phases", []):
             if phase in stages:
                 stages[phase].append((tid, evidence))
 
-    active_stages = [s for s in STAGE_ORDER if stages[s]]   # hide empty tactics
+    active_stages = [s for s in STAGE_ORDER if stages[s]]   
     if active_stages:
         cols = st.columns(len(active_stages))
         for col, stage in zip(cols, active_stages):
@@ -371,7 +371,7 @@ def show_attack_section(findings):
                 st.markdown(f"**{tac['name']}**  \n`{tac['id']}`")
                 for tid, evidence in stages[stage]:
                     st.error(f"[{tid}]({attack_url(tid)}) {techs[tid]['name']}")
-                    st.text(evidence)                    # st.text: email-derived text is never rendered as markdown
+                    st.text(evidence)                    
 
     st.markdown("**About these techniques**")
     for tid, _ in findings:
@@ -382,7 +382,7 @@ def show_attack_section(findings):
             if t["mitigations"]:
                 st.caption("Mitigations: " + ", ".join(t["mitigations"][:3]))
     ver = f" v{data['version']}" if data.get("version") else ""
-    st.caption(f"Source: MITRE ATT&CK{ver}. Mapping is inferred from the email, not confirmed attacker behavior.")
+    
 
 
 # ---------- Defense advice: MITRE D3FEND (loaded at runtime) + plain steps ----------
@@ -721,7 +721,7 @@ def show_defense_section(findings, rule_ctx=None):
             st.caption(label)
             st.code(text, language=None)
 
-    st.caption("Source: MITRE D3FEND. Links to ATT&CK are inferred and marked experimental by MITRE.")
+    
 
 
 DANGEROUS_EXTENSIONS = {
@@ -1537,7 +1537,7 @@ with st.container(border=True, key="card_inputs"):
         req_label("Enter Email Subject Line")
         subject = st.text_input(
             "Enter Email Subject Line",
-            placeholder="e.g., URGENT: Verify your account",
+            placeholder="e.g., Dear...",
             label_visibility="collapsed",
             key="manual_subject",
         )
@@ -1546,14 +1546,14 @@ with st.container(border=True, key="card_inputs"):
         email_body = st.text_area(
             "Enter Email Content",
             height=220,
-            placeholder="e.g., Your account has been locked until further notice.",
+            placeholder="e.g. Hello there,",
             label_visibility="collapsed",
             key="manual_body",
         )
 
         sender_domain = st.text_input(
             "Sender Email Domain (Optional)",
-            placeholder="e.g. paypa1-secure.com",
+            placeholder="e.g. joedoe06@gmail.com",
             key="manual_domain",
         )
     else:
