@@ -18,7 +18,7 @@ from email import policy
 from email.parser import BytesParser
 import mimetypes
 from html.parser import HTMLParser
-from email.utils import parseaddr, parsedate_to_datetime
+from email.utils import parseaddr
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -66,7 +66,15 @@ def load_artifacts():
 
 model, selector, selector_mi, all_cols, tokenizer, ft_model, device = load_artifacts()
 
-def classify_email(subject, email_body, contains_attachment, attachment_type, day_of_week, hour, device_type, email_client):
+# The model was trained with these metadata columns, but they can't be read from a pasted email and
+# were judged not useful, so the app sends fixed values instead of asking the user.
+DEFAULT_DAY = "Monday"
+DEFAULT_HOUR = 12
+DEFAULT_DEVICE = "Laptop"
+DEFAULT_CLIENT = "Gmail"
+
+
+def classify_email(subject, email_body, contains_attachment, attachment_type):
     # Calculate text metrics dynamically
     email_length = len(subject) + len(email_body)
     word_count = len((subject + " " + email_body).split())
@@ -82,8 +90,8 @@ def classify_email(subject, email_body, contains_attachment, attachment_type, da
         'attachment_type': attachment_type, 'email_length': email_length,
         'word_count': word_count, 'reading_time_minutes': reading_time_minutes,
         'num_links': num_links, 'num_special_characters': num_special_characters,
-        'num_uppercase_words': num_uppercase_words, 'day_of_week': day_of_week,
-        'hour': hour, 'device_type': device_type, 'email_client': email_client
+        'num_uppercase_words': num_uppercase_words, 'day_of_week': DEFAULT_DAY,
+        'hour': DEFAULT_HOUR, 'device_type': DEFAULT_DEVICE, 'email_client': DEFAULT_CLIENT
     }
 
     df_s = pd.get_dummies(pd.DataFrame([sample]), drop_first=True)
@@ -333,18 +341,12 @@ def show_attack_section(findings):
         st.warning("Couldn't load MITRE ATT&CK data right now. Only technique IDs are shown.")
 
     if not findings:
-        st.info(
-            "No specific MITRE ATT&CK technique could be tied to this email's "
-            "content (no supported link, attachment, or phone evidence). "
-            "The flag came from the overall wording and style of the email."
-        )
+        st.info("No specific technique matched this email. The flag came from its overall wording and style.")
         t = data["techniques"].get("T1566") if data else None
         if t:
-            st.markdown(f"**General context: [T1566 {t['name']}]({attack_url('T1566')})**")
-            st.write(t["description"])
-            if t["mitigations"]:
-                st.caption("MITRE mitigations: " + ", ".join(t["mitigations"]))
-            st.caption("Background only. This is not a detected technique for this email.")
+            st.markdown(f"**Background: [T1566 {t['name']}]({attack_url('T1566')})**")
+            st.write(_first_sentence(t["description"], 160))
+            st.caption("Not detected in this email.")
         return
 
     if not data:
@@ -371,18 +373,16 @@ def show_attack_section(findings):
                     st.error(f"[{tid}]({attack_url(tid)}) {techs[tid]['name']}")
                     st.text(evidence)                    # st.text: email-derived text is never rendered as markdown
 
-    st.markdown("**About these techniques (from MITRE ATT&CK)**")
+    st.markdown("**About these techniques**")
     for tid, _ in findings:
         t = techs.get(tid)
         if t:
             st.markdown(f"**{tid} {t['name']}**")
-            st.write(t["description"])
+            st.write(_first_sentence(t["description"], 160))
             if t["mitigations"]:
-                st.caption("MITRE mitigations: " + ", ".join(t["mitigations"]))
+                st.caption("Mitigations: " + ", ".join(t["mitigations"][:3]))
     ver = f" v{data['version']}" if data.get("version") else ""
-    st.caption(f"Source: MITRE ATT&CK Enterprise{ver} (STIX 2.1). The technique mapping is inferred from "
-               "the email's contents, not confirmed attacker behavior. The Execution stage shows what would "
-               "happen if the recipient interacts with the email.")
+    st.caption(f"Source: MITRE ATT&CK{ver}. Mapping is inferred from the email, not confirmed attacker behavior.")
 
 
 # ---------- Defense advice: MITRE D3FEND (loaded at runtime) + plain steps ----------
@@ -559,30 +559,28 @@ def get_defenses(tids):
 # Plain-language advice for an everyday person, keyed by technique.
 NOW_STEPS = {
     "T1566.002": [
-        "Don't click the links in this email. If you already did, close the page without typing anything, and change the password for any account you use on that site.",
-        "If you need to check something, type the company's website address into your browser yourself.",
+        "Don't click the links. If you already did, close the page and change the password for that account.",
+        "To check something, go to the company's website yourself.",
     ],
     "T1566.001": [
-        "Don't open the attachment. If you already did, disconnect from the internet, run a full antivirus scan, and don't type any passwords until it's clean.",
-        "Never click 'Enable content' or 'Enable macros', even if the file asks you to.",
+        "Don't open the attachment. If you did, disconnect, run an antivirus scan, and hold off on passwords until it's clean.",
+        "Never click 'Enable content' or 'Enable macros'.",
     ],
     "T1036.007": [
-        "The attachment's name hides what kind of file it really is (like 'invoice.pdf.exe'). Delete it without opening it.",
+        "The file name hides its real type (like invoice.pdf.exe). Delete it without opening it.",
     ],
     "T1583.001": [
-        "The sender's address comes from a domain flagged as malicious. Block the sender and mark the email as spam or phishing.",
+        "The sender's domain is flagged as malicious. Block the sender and report the email.",
     ],
     "T1566.004": [
-        "Don't call the number in the email. Look up the company's real number on its official website or your card and call that instead.",
+        "Don't call the number in the email. Use the one on the company's official website.",
         "Never read out codes or install apps for someone who contacted you first.",
     ],
 }
 ALWAYS_STEPS = [
-    "Don't reply or forward it. Delete it, or use 'Report phishing' in your email app.",
-    "If you already entered a password or card details, change that password now, turn on two-step verification, and call your bank if it was a card.",
+    "Don't reply or forward it. Report it as phishing. At work or school, send it to IT or security.",
+    "If you entered a password or card details, change it now and turn on two-step verification.",
 ]
-COMPANY_STEP = ("At work or school, report it to your IT or security team (forward it as an attachment) "
-                "and tell them right away if you opened a file or entered a password.")
 _HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -625,7 +623,7 @@ def build_block_rules(sender_domain, urls, hashes):
 
 
 def _d3_line(r):
-    meaning = f": {r['meaning']}" if r.get("meaning") else ""
+    meaning = f": {_first_sentence(r['meaning'], 100)}" if r.get("meaning") else ""
     return f"- [**{r['name']}** ({r['id']})](https://d3fend.mitre.org/technique/d3f:{r['cls']}/){meaning}"
 
 
@@ -633,8 +631,7 @@ PHISHING_TECHNIQUE = "T1566"                       # ATT&CK's Phishing; its sub-
 D3_SHOWN_TACTICS = ("Detect", "Isolate", "Harden", "Evict")
 D3_PER_TACTIC = 3
 D3_GENERAL_MAX = 5
-PREVENT_TIP = ("To avoid this next time: turn on two-step verification and check where a link goes "
-               "before you click it.")
+PREVENT_TIP = "Next time: turn on two-step verification and check where a link goes before you click."
 
 
 def _attack_name(tid):
@@ -645,13 +642,16 @@ def _attack_name(tid):
 
 
 def what_to_do_steps(findings):
-    """Short, plain-language advice: 2 steps, a prevention tip and a work/school line."""
+    """Three short steps as (technique id or None, text): one for what was found, then two general ones."""
     specific = []
     for tid, _ in findings:
         for step in NOW_STEPS.get(tid, []):
-            if step not in specific:
-                specific.append(step)
-    return (specific[:1] + ALWAYS_STEPS)[:2] + [PREVENT_TIP, COMPANY_STEP]
+            if all(step != t for _, t in specific):
+                specific.append((tid, step))
+    steps = specific[:1] + [(None, t) for t in ALWAYS_STEPS]
+    if len(steps) < 3:
+        steps.append((None, PREVENT_TIP))
+    return steps[:3]
 
 
 def _phishing_family():
@@ -667,8 +667,7 @@ def show_defense_section(findings, rule_ctx=None):
     """MITRE D3FEND box: defenses paired with the ATT&CK techniques found (or general phishing)."""
     tids = [tid for tid, _ in findings]
     fallback_used = False
-    st.caption("For IT/security teams and the curious. D3FEND is MITRE's catalogue of defensive "
-               "techniques, linked to ATT&CK techniques.")
+    st.caption("MITRE's catalogue of defenses, linked to ATT&CK techniques. Mostly for IT/security teams.")
 
     if tids:
         no_data = []
@@ -687,15 +686,14 @@ def show_defense_section(findings, rule_ctx=None):
                     for r in group[:D3_PER_TACTIC]:
                         st.markdown(_d3_line(r))
         if no_data:
-            st.caption("D3FEND has no specific defenses linked to " + ", ".join(no_data)
-                       + ". See the ATT&CK mitigations in the other box.")
+            st.caption("No D3FEND defenses linked to " + ", ".join(no_data) + ". See the ATT&CK mitigations.")
     else:
         fam = _phishing_family()
         rows, _, source = get_defenses(fam)
         fallback_used = source == "fallback"
         st.markdown(f"#### General phishing ([{PHISHING_TECHNIQUE}]({attack_url(PHISHING_TECHNIQUE)}) "
                     f"{_attack_name(PHISHING_TECHNIQUE)})")
-        st.caption("No specific technique was detected, so these are the defenses D3FEND links to phishing emails in general.")
+        st.caption("No specific technique found, so these are general phishing defenses.")
         rows = [r for r in rows if r["tactic"] in ("Detect", "Isolate")]
         # general phishing: favour defenses on the data types most phishing sub-techniques share
         # (Email, URL...), not ones that only match through a broad parent class
@@ -713,19 +711,17 @@ def show_defense_section(findings, rule_ctx=None):
             st.markdown(_d3_line(r))
 
     if fallback_used:
-        st.warning("Couldn't load the live D3FEND data, so a short offline list is shown instead.")
+        st.warning("Couldn't load live D3FEND data. Showing a short offline list.")
 
     rules = build_block_rules(**(rule_ctx or {}))
     if rules:
         st.markdown("#### Ready-to-paste block rules")
-        st.caption("Built from what was found in this email. Review before deploying: remove any "
-                   "legitimate domains, and check the syntax against your own mail gateway.")
+        st.caption("Review before deploying and check the syntax for your own gateway.")
         for label, text in rules.items():
             st.caption(label)
             st.code(text, language=None)
 
-    st.caption("Source: MITRE D3FEND ontology (MIT licence). D3FEND's links to ATT&CK are inferred "
-               "from shared data types and are marked experimental by MITRE.")
+    st.caption("Source: MITRE D3FEND. Links to ATT&CK are inferred and marked experimental by MITRE.")
 
 
 DANGEROUS_EXTENSIONS = {
@@ -912,52 +908,6 @@ def show_attachment_results(results):
         st.divider()
 
 
-def extract_features(subject, body, has_attachment, att_type, day, hr, device, client):
-    full_text = f"{subject} {body}".strip() if subject else body.strip()
-    
-    # Text metric calculations
-    email_length = len(body)
-    
-    # Count words based exclusively on the email body content
-    body_words = body.split() if body else []
-    word_count = len(body_words)
-    
-    reading_time_minutes = round(word_count / 200, 2)
-    
-    # Link detection
-    urls = re.findall(r'https?://[^\s]+|www\.[^\s]+', full_text)
-    num_links = len(urls)
-    contains_link = 1 if num_links > 0 else 0
-    
-    # Attachment mappings (converting boolean checkbox to 1/0)
-    att_flag = 1 if has_attachment else 0
-    final_att_type = att_type if has_attachment else 'None'
-    
-    # Character and casing stats
-    num_special_characters = len(re.findall(r'[^a-zA-Z0-9\s]', full_text))
-    num_uppercase_words = sum(1 for w in body_words if w.isupper() and len(w) > 1)
-    
-    # Build the feature dictionary
-    sample = {
-        'subject': subject,
-        'email_body': body,
-        'contains_link': contains_link,
-        'contains_attachment': att_flag,
-        'attachment_type': final_att_type,
-        'email_length': email_length,
-        'word_count': word_count,
-        'reading_time_minutes': reading_time_minutes,
-        'num_links': num_links,
-        'num_special_characters': num_special_characters,
-        'num_uppercase_words': num_uppercase_words,
-        'day_of_week': day,
-        'hour': hr,
-        'device_type': device,
-        'email_client': client
-    }
-    
-    return sample
-
 LOGO_PATH = os.path.join(APP_DIR, "phishing_logo.png")
 st.set_page_config(
     page_title="Aruka: Phishing Email Detector",
@@ -1108,56 +1058,63 @@ def get_base64_image(image_path: str) -> str:
     with open(image_path, "rb") as f:
         return base64.b64encode(f.read()).decode()
 
-FISH_BORDER_PATH = os.path.join(APP_DIR, "fish_border.png")
-
-if os.path.exists(FISH_BORDER_PATH):
-    fish_b64 = get_base64_image(FISH_BORDER_PATH)
-    st.markdown(
-        f"""
-        <style>
-            [data-testid="stFileUploaderDropzone"] {{
-                position: relative !important;
-                display: flex !important;
-                flex-direction: row !important;
-                align-items: center !important;
-                justify-content: flex-start !important;
-                width: 100% !important;
-                max-width: 330px !important;
-                margin-right: auto !important;
-                min-height: 155px !important;
-                padding: 10px !important;
-                margin-bottom: 18px !important;
-                background-color: #f3f5f8 !important;
-                border: none !important;
-                border-radius: 12px !important;
-            }}
-
-            [data-testid="stFileUploaderDropzoneInstructions"] {{
-                display: none !important;
-            }}
-
-            [data-testid="stFileUploaderDropzone"] button {{
-                transform: translate(142px, 0px) scale(0.9) !important;
-                margin: 0 !important;
-                z-index: 2 !important;
-            }}
-
-            [data-testid="stFileUploaderDropzone"]::after {{
-                content: "";
-                position: absolute;
-                inset: 0;
-                pointer-events: none;
-                z-index: 1;
-                background-image: url("data:image/png;base64,{fish_b64}");
-                background-size: 275px auto;
-                background-position: 28px center;
-                background-repeat: no-repeat;
-                mix-blend-mode: multiply;
-            }}
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
+# .eml upload box: dark drop zone with a cloud-upload icon (no image files needed)
+_UPLOAD_ICON = ("data:image/svg+xml;utf8,"
+                "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 64'%3E"
+                "%3Cpath d='M22 54a16 16 0 0 1-2-31.9A22 22 0 0 1 62 24a15 15 0 0 1-2 30z' "
+                "fill='%23cfe6e1' stroke='%23115240' stroke-width='3' stroke-linejoin='round'/%3E"
+                "%3Cpath d='M40 46V24m0 0l-9 9m9-9l9 9' fill='none' stroke='%23115240' stroke-width='4.5' "
+                "stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+UPLOAD_CSS = """
+<style>
+    [data-testid="stFileUploaderDropzone"] {
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: center !important;
+        justify-content: center !important;
+        gap: 0.3rem !important;
+        width: 100% !important;
+        min-height: 190px !important;
+        padding: 1.2rem !important;
+        margin-bottom: 0.75rem !important;
+        background-color: transparent !important;
+        border: 2px dashed rgba(17, 82, 64, 0.45) !important;
+        border-radius: 14px !important;
+    }
+    [data-testid="stFileUploaderDropzone"]::before {
+        content: "";
+        order: 1;
+        width: 76px; height: 62px;
+        background: url("__ICON__") center / contain no-repeat;
+    }
+    [data-testid="stFileUploaderDropzoneInstructions"] {
+        display: flex !important; flex-direction: column; align-items: center; text-align: center;
+        order: 2;
+    }
+    [data-testid="stFileUploaderDropzoneInstructions"] > * { display: none !important; }
+    [data-testid="stFileUploaderDropzoneInstructions"]::before {
+        content: "Drop .eml file here";
+        font-size: 1.2rem; font-weight: 700; color: #0f172a;
+    }
+    [data-testid="stFileUploaderDropzoneInstructions"]::after {
+        content: "Up to 5 MB per file";
+        font-size: 0.82rem; color: #4b5563; margin-top: 0.15rem;
+    }
+    [data-testid="stFileUploaderDropzone"] > :has(button) { order: 3; }
+    [data-testid="stFileUploaderDropzone"] button {
+        order: 3;
+        margin: 0.4rem 0 0 !important;
+        background: transparent !important;
+        border: 1px solid #115240 !important;
+        color: #115240 !important;
+    }
+    [data-testid="stFileUploaderDropzone"] button * { color: #115240 !important; }
+    [data-testid="stFileUploaderDropzone"] button:hover {
+        background-color: rgba(17, 82, 64, 0.08) !important;
+    }
+</style>
+""".replace("__ICON__", _UPLOAD_ICON)
+st.markdown(UPLOAD_CSS, unsafe_allow_html=True)
 
 HEADER_LOGO_PATH = os.path.join(APP_DIR, "flying_fish.png")
 LOGO_HEIGHT_REM = 1.95     # wordmark height; about the cap height of the 2.25rem title
@@ -1450,21 +1407,12 @@ def parse_eml(data: bytes):
         body += "\n\nLinks found in the email:\n" + "\n".join(missing)
     body = body[:MAX_BODY_CHARS]
 
-    day = hour = None
-    try:
-        dt = parsedate_to_datetime(str(msg.get("date")))
-        day, hour = dt.strftime("%A"), dt.hour       # local time as written in the header
-    except Exception:
-        pass
-
     return {
         "subject": subject or "(no subject)",
         "body": body,
         "sender_domain": sender_domain,
         "attachments": attachments,
         "files": files,
-        "day": day,
-        "hour": hour,
         "header_results": analyze_email_headers(msg, sender_domain),
     }
 
@@ -1506,14 +1454,12 @@ def req_label(text: str):
 def clear_email_text():
     st.session_state["manual_subject"] = ""
     st.session_state["manual_body"] = ""
-hour_options = {
-        "12:00 AM (Midnight)": 0, "1:00 AM": 1, "2:00 AM": 2, "3:00 AM": 3,
-        "4:00 AM": 4, "5:00 AM": 5, "6:00 AM": 6, "7:00 AM": 7,
-        "8:00 AM": 8, "9:00 AM": 9, "10:00 AM": 10, "11:00 AM": 11,
-        "12:00 PM (Noon)": 12, "1:00 PM": 13, "2:00 PM": 14, "3:00 PM": 15,
-        "4:00 PM": 16, "5:00 PM": 17, "6:00 PM": 18, "7:00 PM": 19,
-        "8:00 PM": 20, "9:00 PM": 21, "10:00 PM": 22, "11:00 PM": 23,
-    }
+    st.session_state["manual_domain"] = ""
+    # a new key makes Streamlit drop the uploaded .eml; also reset what it prefilled
+    st.session_state["eml_upload_n"] = st.session_state.get("eml_upload_n", 0) + 1
+    st.session_state.pop("_eml_sig", None)
+    st.session_state["contains_attachment"] = False
+    st.session_state["attachment_names"] = ""
 TOGGLE_CSS = """
 <style>
     /* Segmented toggle: Manual Input | Drag & Drop. The selected side fills with the accent color. */
@@ -1608,6 +1554,7 @@ with st.container(border=True, key="card_inputs"):
         sender_domain = st.text_input(
             "Sender Email Domain (Optional)",
             placeholder="e.g. paypa1-secure.com",
+            key="manual_domain",
         )
     else:
         req_label("Upload .eml File (5 MB Limit)")
@@ -1615,6 +1562,7 @@ with st.container(border=True, key="card_inputs"):
             "Upload .eml File (5 MB Limit)",
             type=["eml"],
             label_visibility="collapsed",
+            key=f"eml_upload_{st.session_state.get('eml_upload_n', 0)}",
         )
         if uploaded_eml is None:
             st.session_state.pop("_eml_sig", None)
@@ -1643,12 +1591,6 @@ with st.container(border=True, key="card_inputs"):
                     st.session_state["attachment_names"] = "\n".join(parsed["attachments"])
                     ext = os.path.splitext(parsed["attachments"][0])[1].lower().lstrip(".") if parsed["attachments"] else ""
                     st.session_state["attachment_type_sel"] = ext if ext in ["pdf", "docx", "zip", "exe"] else "pdf"
-                    if parsed["day"]:
-                        st.session_state["day_of_week_sel"] = parsed["day"]
-                    if parsed["hour"] is not None:
-                        st.session_state["hour_sel"] = next(
-                            k for k, v in hour_options.items() if v == parsed["hour"]
-                        )
 
                 st.success("Email file loaded. Its subject, content and sender are read automatically.")
                 if not email_body.strip():
@@ -1679,40 +1621,6 @@ with st.container(border=True, key="card_inputs"):
         )
 
         attachment_filenames = [n.strip() for n in filenames_input.splitlines() if n.strip()]
-
-
-    col1, col2, col3, col4 = st.columns(4)
-    with col1:
-        req_label("Day of Week Sent")
-        day_of_week = st.selectbox(
-            "Day of Week Sent",
-            ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
-            key="day_of_week_sel",
-            label_visibility="collapsed",
-        )
-    with col2:
-        req_label("Hour Sent")
-        selected_hour_label = st.selectbox(
-            "Hour Sent",
-            list(hour_options.keys()),
-            key="hour_sel",
-            label_visibility="collapsed",
-        )
-        hour = hour_options[selected_hour_label]
-    with col3:
-        req_label("Device Received On")
-        device_type = st.selectbox(
-            "Device Received On",
-            ["Laptop", "Desktop", "Mobile", "Tablet"],
-            label_visibility="collapsed",
-        )
-    with col4:
-        req_label("Email Client")
-        email_client = st.selectbox(
-            "Email Client Received On",
-            ["Thunderbird", "Gmail", "Apple Mail", "Yahoo Mail", "Outlook"],
-            label_visibility="collapsed",
-        )
 
 
 def result_bar(p_phish: float, title: str = None):
@@ -1779,11 +1687,17 @@ RESULT_CARD_CSS = """
     .res-list { margin: 0; padding-left: 1.1rem; font-size: 0.9rem; color: #1f2937; }
     .res-list li { margin: 0 0 0.45rem; line-height: 1.45; }
     .res-list li:last-child { margin-bottom: 0; }
+    .res-list .res-tid { font-weight: 700; color: #115240; text-decoration: none;
+        border-bottom: 1px dotted #115240; }
     .res-label { font-size: 0.8rem; font-weight: 600; color: #6b7280; text-transform: uppercase;
                  letter-spacing: 0.04em; margin-bottom: 0.35rem; }
     .res-verdict { display: flex; align-items: center; gap: 0.75rem; }
     .res-verdict-text { font-size: 1.45rem; font-weight: 700; line-height: 1.2; }
-    .res-verdict-sub { font-size: 0.88rem; color: #4b5563; margin-top: 0.4rem; }
+    .res-how { margin-top: 1rem; }
+    .res-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+    .res-chip { font-size: 0.7rem; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase;
+                color: #115240; background: rgba(17, 82, 64, 0.08); border: 1px solid rgba(17, 82, 64, 0.25);
+                border-radius: 6px; padding: 0.15rem 0.5rem; }
     .res-kv { display: flex; justify-content: space-between; gap: 0.75rem; font-size: 0.88rem;
               padding: 0.28rem 0; border-bottom: 1px solid rgba(15, 23, 42, 0.06); }
     .res-kv:last-child { border-bottom: none; }
@@ -1804,6 +1718,20 @@ VERDICTS = {
 
 def _card_label(text):
     st.markdown(f'<div class="res-label">{text}</div>', unsafe_allow_html=True)
+
+
+def _checks_run(r):
+    """Names of the checks that actually ran for this email (a failed lookup isn't listed)."""
+    chips = ["Email-content review"]
+    if r["urls"] and not r["link_error"]:
+        chips.append("Link check")
+    if r["domain"] and not r["domain_invalid"] and not r["domain_error"]:
+        chips.append("Sender-domain check")
+    if r["attachments"]:
+        chips.append("Attachment check")
+    if r["headers"]:
+        chips.append("Header check")
+    return chips
 
 
 def _kv_rows(rows):
@@ -1830,26 +1758,35 @@ def show_results_dashboard(r):
     if r["is_flagged"]:
         steps = what_to_do_steps(r["findings"])
     elif state == "inconclusive":
-        steps = ["Don't click links or open attachments until you've confirmed with the sender "
-                 "another way, like a known phone number.", PREVENT_TIP]
+        steps = [(None, "Don't click links or open attachments until you've confirmed with the sender another way."),
+                 (None, PREVENT_TIP)]
     else:
-        steps = ["No action needed, but stay careful with unexpected requests for money, "
-                 "passwords or codes.", PREVENT_TIP]
+        steps = [(None, "Nothing to do, but stay wary of unexpected requests for money, passwords or codes."),
+                 (None, PREVENT_TIP)]
 
     # Row 1: verdict | what to do | summary
     c1, c2, c3 = st.columns([1, 1.45, 1.15])
     with c1:
         with st.container(key="res_verdict"):
             _card_label("Result")
+            chips = "".join(f'<span class="res-chip">{html.escape(c)}</span>' for c in _checks_run(r))
             st.markdown(
+                f'<style>[class*="st-key-card_"] .st-key-res_verdict {{ border-left: 5px solid {color} !important; height: auto !important; min-height: 100%; }}</style>'
                 f'<div class="res-verdict"><span class="res-verdict-text" style="color:{color};">{label}</span></div>'
-                f'<div class="res-verdict-sub">{sub}</div>',
+                f'<div class="res-label res-how">How we checked it</div>'
+                f'<div class="res-chips">{chips}</div>',
                 unsafe_allow_html=True,
             )
     with c2:
         with st.container(key="res_todo"):
             _card_label("What to do")
-            st.markdown('<ul class="res-list">' + "".join(f"<li>{html.escape(x)}</li>" for x in steps)
+            def _step_html(tid, text):
+                tag = ""
+                if tid and re.fullmatch(r"T\d{4}(\.\d{3})?", tid):
+                    tag = (f'<a class="res-tid" href="{attack_url(tid)}" target="_blank" '
+                           f'rel="noopener noreferrer">{tid}</a> ')
+                return f"<li>{tag}{html.escape(text)}</li>"
+            st.markdown('<ul class="res-list">' + "".join(_step_html(t, x) for t, x in steps)
                         + "</ul>", unsafe_allow_html=True)
     with c3:
         with st.container(key="res_summary"):
@@ -1951,10 +1888,6 @@ with st.container(border=True, key="card_results"):
                 email_body,
                 contains_attachment,
                 attachment_type,
-                day_of_week,
-                hour,
-                device_type,
-                email_client,
             )
 
             progress_bar.progress(100, text="Finalizing analysis results...")
@@ -2007,8 +1940,7 @@ with st.sidebar:
         "2. **Enter Email Content:** Paste the full email body and keep any links intact (required; short texts under 5 words may limit analysis).\n"
         "3. **Sender Email Domain (optional):** Enter the sender's email address (e.g., `paypa1-secure.com`) to check reputation and lookalike brands.\n"
         "4. **File Attachment options (optional):** Select *Email contains a File Attachment* to choose a file type (`pdf`, `docx`, `zip`, `exe`) and list attachment filenames (one per line).\n"
-        "5. **Email & context details:** Select the *Day of Week Sent*, *Hour Sent*, *Device Received On*, and *Email Client Received On*.\n"
-        "6. **Analyze Email:** Click **Analyze Email** to run the phishing check and view results."
+        "5. **Analyze Email:** Click **Analyze Email** to run the phishing check and view results."
     )
 
     st.divider()
